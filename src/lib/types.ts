@@ -1,0 +1,115 @@
+export type UserRole = 'admin' | 'staff' | 'customer';
+
+export type BookingStatus = 'pending' | 'confirmed' | 'cancelled' | 'completed';
+
+export interface PricingTier {
+	id: string;
+	name: string;
+	discount_pct: number;
+	description: string | null;
+}
+
+export interface Profile {
+	id: string;
+	email: string | null;
+	full_name: string | null;
+	role: UserRole;
+	pricing_tier_id: string | null;
+	pricing_tier?: PricingTier | null;
+}
+
+export interface InventoryItem {
+	id: string;
+	sku: string;
+	name: string;
+	description: string | null;
+	total_qty: number;
+	unit_price: number;
+	active: boolean;
+}
+
+export interface PackageItemRef {
+	inventory_item_id: string;
+	qty: number;
+	inventory_item?: Pick<InventoryItem, 'id' | 'sku' | 'name' | 'unit_price' | 'total_qty'>;
+}
+
+export interface PackageRecord {
+	id: string;
+	name: string;
+	description: string | null;
+	fixed_price: number | null;
+	discount_pct: number;
+	active: boolean;
+	package_items?: PackageItemRef[];
+}
+
+export interface AvailabilityRow {
+	inventory_item_id: string;
+	sku: string;
+	name: string;
+	total_qty: number;
+	reserved_qty: number;
+	available_qty: number;
+}
+
+export interface RequestedLineItem {
+	type: 'item' | 'package';
+	id: string;
+	qty: number;
+}
+
+export interface QuoteLineItem {
+	type: 'item' | 'package';
+	id: string;
+	name: string;
+	sku?: string;
+	qty: number;
+	days: number;
+	unit_price: number;
+	pricing_mode?: 'fixed_price' | 'discounted_sum';
+	line_total: number;
+}
+
+export interface AvailabilityShortage {
+	inventory_item_id: string;
+	sku?: string;
+	name: string;
+	requested_qty: number;
+	available_qty: number;
+}
+
+export interface QuoteResponse {
+	start_at: string;
+	end_at: string;
+	days: number;
+	pricing_tier: string;
+	discount_pct: number;
+	subtotal: number;
+	discount_amount: number;
+	total_price: number;
+	line_items: QuoteLineItem[];
+	availability_ok: boolean;
+	shortages: AvailabilityShortage[];
+}
+
+export interface BookingSummary {
+	id: string;
+	start_at: string;
+	end_at: string;
+	status: BookingStatus;
+	pricing_tier_snapshot: string;
+	discount_pct_snapshot: number;
+	subtotal: number;
+	discount_amount: number;
+	total_price: number;
+	notes: string | null;
+	created_at: string;
+	booking_items?: Array<{
+		id: string;
+		item_name_snapshot: string;
+		qty: number;
+		unit_price_snapshot: number;
+		line_total: number;
+	}>;
+}

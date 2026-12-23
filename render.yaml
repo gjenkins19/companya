@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: companya-web
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build
+    startCommand: node build
+    healthCheckPath: /
+    envVars:
+      - key: NODE_VERSION
+        value: 20
+      - key: PUBLIC_SUPABASE_URL
+        sync: false
+      - key: PUBLIC_SUPABASE_ANON_KEY
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: ORIGIN
+        value: https://companya.net
