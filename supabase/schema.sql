@@ -1,0 +1,686 @@
+-- Company A, LLC — Supabase / PostgreSQL Schema
+-- Run this in Supabase SQL Editor first, then run supabase/seed.sql.
+
+create extension if not exists pgcrypto;
+
+-- ---------------------------------------------------------------------------
+-- 1. Enums
+-- ---------------------------------------------------------------------------
+do $$
+begin
+	if not exists (select 1 from pg_type where typname = 'user_role') then
+		create type public.user_role as enum ('admin', 'staff', 'customer');
+	end if;
+
+	if not exists (select 1 from pg_type where typname = 'booking_status') then
+		create type public.booking_status as enum ('pending', 'confirmed', 'cancelled', 'completed');
+	end if;
+end $$;
+
+-- ---------------------------------------------------------------------------
+-- 2. Tables
+-- ---------------------------------------------------------------------------
+create table if not exists public.pricing_tiers (
+	id uuid primary key default gen_random_uuid(),
+	name text not null unique,
+	discount_pct numeric(5, 2) not null default 0 check (discount_pct >= 0 and discount_pct <= 100),
+	description text,
+	created_at timestamptz not null default now()
+);
+
+create table if not exists public.profiles (
+	id uuid primary key references auth.users (id) on delete cascade,
+	email text,
+	full_name text,
+	role public.user_role not null default 'customer',
+	pricing_tier_id uuid references public.pricing_tiers (id) on delete set null,
+	created_at timestamptz not null default now(),
+	updated_at timestamptz not null default now()
+);
+
+create table if not exists public.inventory_items (
+	id uuid primary key default gen_random_uuid(),
+	sku text not null unique,
+	name text not null,
+	description text,
+	total_qty integer not null default 0 check (total_qty >= 0),
+	unit_price numeric(10, 2) not null default 0 check (unit_price >= 0),
+	active boolean not null default true,
+	created_at timestamptz not null default now()
+);
+
+create table if not exists public.packages (
+	id uuid primary key default gen_random_uuid(),
+	name text not null unique,
+	description text,
+	fixed_price numeric(10, 2) check (fixed_price is null or fixed_price >= 0),
+	discount_pct numeric(5, 2) not null default 0 check (discount_pct >= 0 and discount_pct <= 100),
+	active boolean not null default true,
+	created_at timestamptz not null default now()
+);
+
+create table if not exists public.package_items (
+	package_id uuid not null references public.packages (id) on delete cascade,
+	inventory_item_id uuid not null references public.inventory_items (id) on delete restrict,
+	qty integer not null check (qty > 0),
+	primary key (package_id, inventory_item_id)
+);
+
+create table if not exists public.bookings (
+	id uuid primary key default gen_random_uuid(),
+	user_id uuid not null references auth.users (id) on delete restrict,
+	start_at timestamptz not null,
+	end_at timestamptz not null,
+	status public.booking_status not null default 'confirmed',
+	pricing_tier_snapshot text not null default 'Standard',
+	discount_pct_snapshot numeric(5, 2) not null default 0 check (discount_pct_snapshot >= 0 and discount_pct_snapshot <= 100),
+	subtotal numeric(12, 2) not null default 0 check (subtotal >= 0),
+	discount_amount numeric(12, 2) not null default 0 check (discount_amount >= 0),
+	total_price numeric(12, 2) not null default 0 check (total_price >= 0),
+	notes text,
+	created_at timestamptz not null default now(),
+	constraint bookings_valid_range check (end_at > start_at)
+);
+
+create table if not exists public.booking_items (
+	id uuid primary key default gen_random_uuid(),
+	booking_id uuid not null references public.bookings (id) on delete cascade,
+	inventory_item_id uuid references public.inventory_items (id) on delete restrict,
+	package_id uuid references public.packages (id) on delete restrict,
+	item_name_snapshot text not null,
+	qty integer not null check (qty > 0),
+	unit_price_snapshot numeric(10, 2) not null check (unit_price_snapshot >= 0),
+	line_total numeric(12, 2) not null check (line_total >= 0),
+	constraint booking_items_exactly_one_target check (
+		(inventory_item_id is not null)::int + (package_id is not null)::int = 1
+	)
+);
+
+create index if not exists idx_bookings_range_status
+	on public.bookings (start_at, end_at)
+	where status in ('pending', 'confirmed');
+
+create index if not exists idx_bookings_user_id on public.bookings (user_id);
+create index if not exists idx_booking_items_booking_id on public.booking_items (booking_id);
+create index if not exists idx_package_items_inventory_item_id on public.package_items (inventory_item_id);
+
+-- ---------------------------------------------------------------------------
+-- 3. Auth Helper Functions & Triggers
+-- ---------------------------------------------------------------------------
+create or replace function public.is_staff_or_admin()
+returns boolean
+language sql
+stable
+security definer
+set search_path = public
+as $$
+	select exists (
+		select 1
+		from public.profiles
+		where id = auth.uid()
+			and role in ('admin', 'staff')
+	);
+$$;
+
+create or replace function public.handle_new_user()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+	v_default_tier_id uuid;
+begin
+	select id
+	into v_default_tier_id
+	from public.pricing_tiers
+	where name = 'Standard'
+	limit 1;
+
+	insert into public.profiles (id, email, full_name, role, pricing_tier_id)
+	values (
+		new.id,
+		new.email,
+		coalesce(new.raw_user_meta_data ->> 'full_name', split_part(new.email, '@', 1)),
+		'customer',
+		v_default_tier_id
+	)
+	on conflict (id) do nothing;
+
+	return new;
+end;
+$$;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+	after insert on auth.users
+	for each row execute function public.handle_new_user();
+
+create or replace function public.touch_updated_at()
+returns trigger
+language plpgsql
+as $$
+begin
+	new.updated_at = now();
+	return new;
+end;
+$$;
+
+drop trigger if exists trg_profiles_updated_at on public.profiles;
+create trigger trg_profiles_updated_at
+	before update on public.profiles
+	for each row execute function public.touch_updated_at();
+
+-- ---------------------------------------------------------------------------
+-- 4. Availability, Quote & Atomic Booking RPCs
+-- ---------------------------------------------------------------------------
+create or replace function public.get_availability(
+	p_start_at timestamptz,
+	p_end_at timestamptz
+)
+returns table (
+	inventory_item_id uuid,
+	sku text,
+	name text,
+	total_qty integer,
+	reserved_qty integer,
+	available_qty integer
+)
+language sql
+stable
+security definer
+set search_path = public
+as $$
+	with reserved_direct as (
+		select
+			bi.inventory_item_id,
+			sum(bi.qty)::integer as qty
+		from public.booking_items bi
+		join public.bookings b on b.id = bi.booking_id
+		where bi.inventory_item_id is not null
+			and b.status in ('pending', 'confirmed')
+			and b.start_at < p_end_at
+			and b.end_at > p_start_at
+		group by bi.inventory_item_id
+	),
+	reserved_from_packages as (
+		select
+			pi.inventory_item_id,
+			sum(bi.qty * pi.qty)::integer as qty
+		from public.booking_items bi
+		join public.bookings b on b.id = bi.booking_id
+		join public.package_items pi on pi.package_id = bi.package_id
+		where bi.package_id is not null
+			and b.status in ('pending', 'confirmed')
+			and b.start_at < p_end_at
+			and b.end_at > p_start_at
+		group by pi.inventory_item_id
+	),
+	combined_reserved as (
+		select
+			inventory_item_id,
+			sum(qty)::integer as reserved_qty
+		from (
+			select inventory_item_id, qty from reserved_direct
+			union all
+			select inventory_item_id, qty from reserved_from_packages
+		) r
+		group by inventory_item_id
+	)
+	select
+		i.id as inventory_item_id,
+		i.sku,
+		i.name,
+		i.total_qty,
+		coalesce(cr.reserved_qty, 0)::integer as reserved_qty,
+		greatest(0, i.total_qty - coalesce(cr.reserved_qty, 0))::integer as available_qty
+	from public.inventory_items i
+	left join combined_reserved cr on cr.inventory_item_id = i.id
+	where i.active = true
+	order by i.name;
+$$;
+
+-- p_items JSONB format:
+-- [
+--   { "type": "item", "id": "<inventory_item_uuid>", "qty": 2 },
+--   { "type": "package", "id": "<package_uuid>", "qty": 1 }
+-- ]
+create or replace function public.compute_quote(
+	p_start_at timestamptz,
+	p_end_at timestamptz,
+	p_items jsonb,
+	p_user_id uuid default auth.uid()
+)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public
+as $$
+declare
+	v_days integer;
+	v_tier_name text := 'Standard';
+	v_tier_discount numeric(5, 2) := 0;
+	v_subtotal numeric(12, 2) := 0;
+	v_discount_amount numeric(12, 2) := 0;
+	v_total_price numeric(12, 2) := 0;
+	v_elem jsonb;
+	v_type text;
+	v_id uuid;
+	v_qty integer;
+	v_item record;
+	v_pkg record;
+	v_pkg_unit_price numeric(10, 2);
+	v_line_total numeric(12, 2);
+	v_line_items jsonb := '[]'::jsonb;
+	v_shortages jsonb := '[]'::jsonb;
+	v_requested_map jsonb := '{}'::jsonb;
+	v_pkg_item record;
+	v_avail record;
+	v_prev_qty integer;
+	v_req_key text;
+	v_req_qty integer;
+begin
+	if p_start_at is null or p_end_at is null or p_end_at <= p_start_at then
+		raise exception 'Invalid date range: end_at must be after start_at';
+	end if;
+
+	if p_items is null or jsonb_typeof(p_items) <> 'array' or jsonb_array_length(p_items) = 0 then
+		raise exception 'At least one item or package is required';
+	end if;
+
+	-- Minimum 1 rental day, rounded up to whole days
+	v_days := greatest(1, ceil(extract(epoch from (p_end_at - p_start_at)) / 86400.0))::integer;
+
+	-- Resolve user's pricing tier if present
+	if p_user_id is not null then
+		select
+			coalesce(pt.name, 'Standard'),
+			coalesce(pt.discount_pct, 0)
+		into v_tier_name, v_tier_discount
+		from public.profiles p
+		left join public.pricing_tiers pt on pt.id = p.pricing_tier_id
+		where p.id = p_user_id;
+
+		if not found then
+			v_tier_name := 'Standard';
+			v_tier_discount := 0;
+		end if;
+	end if;
+
+	-- Evaluate requested line items and accumulate underlying inventory demand
+	for v_elem in select * from jsonb_array_elements(p_items)
+	loop
+		v_type := lower(coalesce(v_elem ->> 'type', ''));
+		v_id := nullif(v_elem ->> 'id', '')::uuid;
+		v_qty := coalesce((v_elem ->> 'qty')::integer, 0);
+
+		if v_id is null or v_qty <= 0 then
+			raise exception 'Each line item requires a valid id and qty > 0';
+		end if;
+
+		if v_type = 'item' then
+			select id, sku, name, unit_price, total_qty, active
+			into v_item
+			from public.inventory_items
+			where id = v_id and active = true;
+
+			if not found then
+				raise exception 'Inventory item % not found or inactive', v_id;
+			end if;
+
+			v_line_total := round(v_item.unit_price * v_qty * v_days, 2);
+			v_subtotal := v_subtotal + v_line_total;
+
+			v_line_items := v_line_items || jsonb_build_object(
+				'type', 'item',
+				'id', v_item.id,
+				'name', v_item.name,
+				'sku', v_item.sku,
+				'qty', v_qty,
+				'days', v_days,
+				'unit_price', v_item.unit_price,
+				'line_total', v_line_total
+			);
+
+			v_req_key := v_item.id::text;
+			v_prev_qty := coalesce((v_requested_map ->> v_req_key)::integer, 0);
+			v_requested_map := jsonb_set(v_requested_map, array[v_req_key], to_jsonb(v_prev_qty + v_qty));
+
+		elsif v_type = 'package' then
+			select id, name, fixed_price, discount_pct, active
+			into v_pkg
+			from public.packages
+			where id = v_id and active = true;
+
+			if not found then
+				raise exception 'Package % not found or inactive', v_id;
+			end if;
+
+			-- Compute effective daily package rate: fixed_price override OR discounted sum of component items
+			if v_pkg.fixed_price is not null then
+				v_pkg_unit_price := round(v_pkg.fixed_price, 2);
+			else
+				select round(
+					coalesce(sum(i.unit_price * pi.qty), 0) * (1 - v_pkg.discount_pct / 100.0),
+					2
+				)
+				into v_pkg_unit_price
+				from public.package_items pi
+				join public.inventory_items i on i.id = pi.inventory_item_id
+				where pi.package_id = v_pkg.id;
+			end if;
+
+			v_line_total := round(v_pkg_unit_price * v_qty * v_days, 2);
+			v_subtotal := v_subtotal + v_line_total;
+
+			v_line_items := v_line_items || jsonb_build_object(
+				'type', 'package',
+				'id', v_pkg.id,
+				'name', v_pkg.name,
+				'qty', v_qty,
+				'days', v_days,
+				'unit_price', v_pkg_unit_price,
+				'pricing_mode', case when v_pkg.fixed_price is not null then 'fixed_price' else 'discounted_sum' end,
+				'line_total', v_line_total
+			);
+
+			-- Expand package into underlying inventory item quantities
+			for v_pkg_item in
+				select pi.inventory_item_id, pi.qty
+				from public.package_items pi
+				where pi.package_id = v_pkg.id
+			loop
+				v_req_key := v_pkg_item.inventory_item_id::text;
+				v_prev_qty := coalesce((v_requested_map ->> v_req_key)::integer, 0);
+				v_requested_map := jsonb_set(
+					v_requested_map,
+					array[v_req_key],
+					to_jsonb(v_prev_qty + (v_pkg_item.qty * v_qty))
+				);
+			end loop;
+
+		else
+			raise exception 'Unsupported line item type: %', v_type;
+		end if;
+	end loop;
+
+	-- Check live availability across expanded inventory requirements
+	for v_req_key, v_req_qty in
+		select key, value::integer
+		from jsonb_each_text(v_requested_map)
+	loop
+		select *
+		into v_avail
+		from public.get_availability(p_start_at, p_end_at)
+		where inventory_item_id = v_req_key::uuid;
+
+		if not found then
+			v_shortages := v_shortages || jsonb_build_object(
+				'inventory_item_id', v_req_key,
+				'name', 'Unavailable item',
+				'requested_qty', v_req_qty,
+				'available_qty', 0
+			);
+		elsif v_req_qty > v_avail.available_qty then
+			v_shortages := v_shortages || jsonb_build_object(
+				'inventory_item_id', v_avail.inventory_item_id,
+				'sku', v_avail.sku,
+				'name', v_avail.name,
+				'requested_qty', v_req_qty,
+				'available_qty', v_avail.available_qty
+			);
+		end if;
+	end loop;
+
+	v_discount_amount := round(v_subtotal * (v_tier_discount / 100.0), 2);
+	v_total_price := greatest(0, round(v_subtotal - v_discount_amount, 2));
+
+	return jsonb_build_object(
+		'start_at', p_start_at,
+		'end_at', p_end_at,
+		'days', v_days,
+		'pricing_tier', v_tier_name,
+		'discount_pct', v_tier_discount,
+		'subtotal', v_subtotal,
+		'discount_amount', v_discount_amount,
+		'total_price', v_total_price,
+		'line_items', v_line_items,
+		'availability_ok', jsonb_array_length(v_shortages) = 0,
+		'shortages', v_shortages
+	);
+end;
+$$;
+
+create or replace function public.create_booking_atomic(
+	p_start_at timestamptz,
+	p_end_at timestamptz,
+	p_items jsonb,
+	p_notes text default null,
+	p_user_id uuid default auth.uid()
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+	v_actor uuid;
+	v_quote jsonb;
+	v_booking_id uuid;
+	v_line jsonb;
+begin
+	-- Prevent callers from booking on behalf of another user unless running as service_role
+	if auth.role() = 'service_role' then
+		v_actor := p_user_id;
+	else
+		v_actor := auth.uid();
+	end if;
+
+	if v_actor is null then
+		raise exception 'Authentication required to create a booking';
+	end if;
+
+	-- Serialize concurrent booking writes to eliminate double-booking races
+	perform pg_advisory_xact_lock(hashtext('companya_booking_lock'));
+
+	-- Lock active inventory rows in deterministic order
+	perform id
+	from public.inventory_items
+	where active = true
+	order by id
+	for update;
+
+	v_quote := public.compute_quote(p_start_at, p_end_at, p_items, v_actor);
+
+	if coalesce((v_quote ->> 'availability_ok')::boolean, false) is false then
+		raise exception 'Insufficient inventory for selected dates: %', v_quote -> 'shortages';
+	end if;
+
+	insert into public.bookings (
+		user_id,
+		start_at,
+		end_at,
+		status,
+		pricing_tier_snapshot,
+		discount_pct_snapshot,
+		subtotal,
+		discount_amount,
+		total_price,
+		notes
+	)
+	values (
+		v_actor,
+		p_start_at,
+		p_end_at,
+		'confirmed',
+		v_quote ->> 'pricing_tier',
+		(v_quote ->> 'discount_pct')::numeric(5, 2),
+		(v_quote ->> 'subtotal')::numeric(12, 2),
+		(v_quote ->> 'discount_amount')::numeric(12, 2),
+		(v_quote ->> 'total_price')::numeric(12, 2),
+		p_notes
+	)
+	returning id into v_booking_id;
+
+	for v_line in select * from jsonb_array_elements(v_quote -> 'line_items')
+	loop
+		insert into public.booking_items (
+			booking_id,
+			inventory_item_id,
+			package_id,
+			item_name_snapshot,
+			qty,
+			unit_price_snapshot,
+			line_total
+		)
+		values (
+			v_booking_id,
+			case when v_line ->> 'type' = 'item' then (v_line ->> 'id')::uuid else null end,
+			case when v_line ->> 'type' = 'package' then (v_line ->> 'id')::uuid else null end,
+			v_line ->> 'name',
+			(v_line ->> 'qty')::integer,
+			(v_line ->> 'unit_price')::numeric(10, 2),
+			(v_line ->> 'line_total')::numeric(12, 2)
+		);
+	end loop;
+
+	return jsonb_build_object(
+		'id', v_booking_id,
+		'status', 'confirmed',
+		'quote', v_quote
+	);
+end;
+$$;
+
+-- ---------------------------------------------------------------------------
+-- 5. Row-Level Security (RLS)
+-- ---------------------------------------------------------------------------
+alter table public.pricing_tiers enable row level security;
+alter table public.profiles enable row level security;
+alter table public.inventory_items enable row level security;
+alter table public.packages enable row level security;
+alter table public.package_items enable row level security;
+alter table public.bookings enable row level security;
+alter table public.booking_items enable row level security;
+
+-- pricing_tiers: public read, staff/admin manage
+drop policy if exists "pricing_tiers_select_public" on public.pricing_tiers;
+create policy "pricing_tiers_select_public"
+	on public.pricing_tiers for select
+	to anon, authenticated
+	using (true);
+
+drop policy if exists "pricing_tiers_manage_staff" on public.pricing_tiers;
+create policy "pricing_tiers_manage_staff"
+	on public.pricing_tiers for all
+	to authenticated
+	using (public.is_staff_or_admin())
+	with check (public.is_staff_or_admin());
+
+-- profiles: users read/update own basic profile; staff/admin manage all
+drop policy if exists "profiles_select_own_or_staff" on public.profiles;
+create policy "profiles_select_own_or_staff"
+	on public.profiles for select
+	to authenticated
+	using (id = auth.uid() or public.is_staff_or_admin());
+
+drop policy if exists "profiles_update_staff" on public.profiles;
+create policy "profiles_update_staff"
+	on public.profiles for update
+	to authenticated
+	using (public.is_staff_or_admin())
+	with check (public.is_staff_or_admin());
+
+-- inventory_items: public read active items, staff/admin manage all
+drop policy if exists "inventory_items_select_public" on public.inventory_items;
+create policy "inventory_items_select_public"
+	on public.inventory_items for select
+	to anon, authenticated
+	using (active = true or public.is_staff_or_admin());
+
+drop policy if exists "inventory_items_manage_staff" on public.inventory_items;
+create policy "inventory_items_manage_staff"
+	on public.inventory_items for all
+	to authenticated
+	using (public.is_staff_or_admin())
+	with check (public.is_staff_or_admin());
+
+-- packages: public read active packages, staff/admin manage all
+drop policy if exists "packages_select_public" on public.packages;
+create policy "packages_select_public"
+	on public.packages for select
+	to anon, authenticated
+	using (active = true or public.is_staff_or_admin());
+
+drop policy if exists "packages_manage_staff" on public.packages;
+create policy "packages_manage_staff"
+	on public.packages for all
+	to authenticated
+	using (public.is_staff_or_admin())
+	with check (public.is_staff_or_admin());
+
+-- package_items: public read, staff/admin manage
+drop policy if exists "package_items_select_public" on public.package_items;
+create policy "package_items_select_public"
+	on public.package_items for select
+	to anon, authenticated
+	using (true);
+
+drop policy if exists "package_items_manage_staff" on public.package_items;
+create policy "package_items_manage_staff"
+	on public.package_items for all
+	to authenticated
+	using (public.is_staff_or_admin())
+	with check (public.is_staff_or_admin());
+
+-- bookings: customers read/create own bookings; staff/admin manage all
+drop policy if exists "bookings_select_own_or_staff" on public.bookings;
+create policy "bookings_select_own_or_staff"
+	on public.bookings for select
+	to authenticated
+	using (user_id = auth.uid() or public.is_staff_or_admin());
+
+drop policy if exists "bookings_insert_own" on public.bookings;
+create policy "bookings_insert_own"
+	on public.bookings for insert
+	to authenticated
+	with check (user_id = auth.uid());
+
+drop policy if exists "bookings_manage_staff" on public.bookings;
+create policy "bookings_manage_staff"
+	on public.bookings for update
+	to authenticated
+	using (public.is_staff_or_admin())
+	with check (public.is_staff_or_admin());
+
+-- booking_items: readable if parent booking is readable; insert own via booking
+drop policy if exists "booking_items_select_own_or_staff" on public.booking_items;
+create policy "booking_items_select_own_or_staff"
+	on public.booking_items for select
+	to authenticated
+	using (
+		exists (
+			select 1 from public.bookings b
+			where b.id = booking_items.booking_id
+				and (b.user_id = auth.uid() or public.is_staff_or_admin())
+		)
+	);
+
+drop policy if exists "booking_items_insert_own" on public.booking_items;
+create policy "booking_items_insert_own"
+	on public.booking_items for insert
+	to authenticated
+	with check (
+		exists (
+			select 1 from public.bookings b
+			where b.id = booking_items.booking_id
+				and b.user_id = auth.uid()
+		)
+	);
+
+-- Function execution privileges
+grant execute on function public.is_staff_or_admin() to authenticated;
+grant execute on function public.get_availability(timestamptz, timestamptz) to anon, authenticated;
+grant execute on function public.compute_quote(timestamptz, timestamptz, jsonb, uuid) to anon, authenticated;
+grant execute on function public.create_booking_atomic(timestamptz, timestamptz, jsonb, text, uuid) to authenticated, service_role;

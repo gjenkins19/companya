@@ -1,0 +1,1308 @@
+<script lang="ts">
+	import { onMount } from 'svelte';
+	import type { SupabaseClient, User } from '@supabase/supabase-js';
+	import { getSupabaseBrowserClient } from '$lib/supabase';
+	import {
+		calculatePackageAvailability,
+		computePackageUnitPrice,
+		formatCurrency
+	} from '$lib/pricing';
+	import type {
+		AvailabilityRow,
+		BookingSummary,
+		InventoryItem,
+		PackageRecord,
+		Profile,
+		QuoteResponse,
+		RequestedLineItem
+	} from '$lib/types';
+
+	function toLocalDateTimeInput(date: Date): string {
+		const pad = (n: number) => String(n).padStart(2, '0');
+		return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(
+			date.getHours()
+		)}:${pad(date.getMinutes())}`;
+	}
+
+	const defaultStart = new Date();
+	defaultStart.setDate(defaultStart.getDate() + 1);
+	defaultStart.setHours(9, 0, 0, 0);
+
+	const defaultEnd = new Date(defaultStart);
+	defaultEnd.setDate(defaultEnd.getDate() + 2);
+	defaultEnd.setHours(17, 0, 0, 0);
+
+	let supabase: SupabaseClient | null = $state(null);
+	let envError = $state('');
+
+	// Auth state
+	let sessionUser: User | null = $state(null);
+	let accessToken = $state('');
+	let profile: Profile | null = $state(null);
+	let showAuthModal = $state(false);
+	let authMode: 'signin' | 'signup' = $state('signin');
+	let authEmail = $state('');
+	let authPassword = $state('');
+	let authLoading = $state(false);
+	let authError = $state('');
+	let authMessage = $state('');
+
+	// Catalog & availability state
+	let catalogLoading = $state(true);
+	let catalogError = $state('');
+	let inventoryItems: InventoryItem[] = $state([]);
+	let packages: PackageRecord[] = $state([]);
+	let availabilityRows: AvailabilityRow[] = $state([]);
+	let bookings: BookingSummary[] = $state([]);
+
+	// Booking form state
+	let startAtLocal = $state(toLocalDateTimeInput(defaultStart));
+	let endAtLocal = $state(toLocalDateTimeInput(defaultEnd));
+	let notes = $state('');
+	let itemQuantities: Record<string, number> = $state({});
+	let packageQuantities: Record<string, number> = $state({});
+
+	// Quote & submission state
+	let quote: QuoteResponse | null = $state(null);
+	let quoteLoading = $state(false);
+	let quoteError = $state('');
+	let bookingLoading = $state(false);
+	let bookingError = $state('');
+	let bookingSuccess = $state('');
+
+	let quoteTimer: ReturnType<typeof setTimeout> | null = null;
+
+	let itemsById = $derived(new Map(inventoryItems.map((item) => [item.id, item])));
+
+	let availableByItemId = $derived(
+		new Map(availabilityRows.map((row) => [row.inventory_item_id, row.available_qty]))
+	);
+
+	let requestedLineItems: RequestedLineItem[] = $derived([
+		...Object.entries(packageQuantities)
+			.filter(([, qty]) => qty > 0)
+			.map(([id, qty]) => ({ type: 'package' as const, id, qty })),
+		...Object.entries(itemQuantities)
+			.filter(([, qty]) => qty > 0)
+			.map(([id, qty]) => ({ type: 'item' as const, id, qty }))
+	]);
+
+	let totalSelectedCount = $derived(
+		requestedLineItems.reduce((sum, entry) => sum + entry.qty, 0)
+	);
+
+	let currentTierName = $derived(profile?.pricing_tier?.name ?? 'Standard');
+	let currentTierDiscount = $derived(Number(profile?.pricing_tier?.discount_pct ?? 0));
+
+	function getIsoRange(): { startIso: string; endIso: string } | null {
+		const startMs = Date.parse(startAtLocal);
+		const endMs = Date.parse(endAtLocal);
+		if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs <= startMs) return null;
+		return {
+			startIso: new Date(startMs).toISOString(),
+			endIso: new Date(endMs).toISOString()
+		};
+	}
+
+	async function loadCatalog() {
+		if (!supabase) return;
+		catalogLoading = true;
+		catalogError = '';
+		try {
+			const [itemsRes, packagesRes] = await Promise.all([
+				supabase
+					.from('inventory_items')
+					.select('id, sku, name, description, total_qty, unit_price, active')
+					.eq('active', true)
+					.order('name'),
+				supabase
+					.from('packages')
+					.select(
+						'id, name, description, fixed_price, discount_pct, active, package_items(inventory_item_id, qty, inventory_item:inventory_items(id, sku, name, unit_price, total_qty))'
+					)
+					.eq('active', true)
+					.order('name')
+			]);
+
+			if (itemsRes.error) throw itemsRes.error;
+			if (packagesRes.error) throw packagesRes.error;
+
+			inventoryItems = (itemsRes.data ?? []) as InventoryItem[];
+			packages = (packagesRes.data ?? []) as unknown as PackageRecord[];
+
+			await refreshAvailability();
+		} catch (err) {
+			catalogError = err instanceof Error ? err.message : 'Failed to load catalog.';
+		} finally {
+			catalogLoading = false;
+		}
+	}
+
+	async function refreshAvailability() {
+		if (!supabase) return;
+		const range = getIsoRange();
+		if (!range) return;
+
+		const { data, error } = await supabase.rpc('get_availability', {
+			p_start_at: range.startIso,
+			p_end_at: range.endIso
+		});
+
+		if (!error && Array.isArray(data)) {
+			availabilityRows = data as AvailabilityRow[];
+		}
+	}
+
+	async function loadProfileAndBookings(userId: string, token: string) {
+		if (!supabase) return;
+		const { data: profileData } = await supabase
+			.from('profiles')
+			.select('id, email, full_name, role, pricing_tier_id, pricing_tier:pricing_tiers(id, name, discount_pct, description)')
+			.eq('id', userId)
+			.maybeSingle();
+
+		if (profileData) {
+			profile = profileData as unknown as Profile;
+		}
+
+		try {
+			const res = await fetch('/api/bookings', {
+				headers: { Authorization: `Bearer ${token}` }
+			});
+			if (res.ok) {
+				const payload = await res.json();
+				bookings = payload.bookings ?? [];
+			}
+		} catch {
+			// Non-fatal on initial load
+		}
+	}
+
+	async function fetchQuote() {
+		quoteError = '';
+		const range = getIsoRange();
+		if (!range) {
+			quote = null;
+			quoteError = 'End date/time must be after start date/time.';
+			return;
+		}
+
+		if (requestedLineItems.length === 0) {
+			quote = null;
+			return;
+		}
+
+		quoteLoading = true;
+		try {
+			const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+			if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
+
+			const res = await fetch('/api/quote', {
+				method: 'POST',
+				headers,
+				body: JSON.stringify({
+					start_at: range.startIso,
+					end_at: range.endIso,
+					items: requestedLineItems
+				})
+			});
+
+			const payload = await res.json();
+			if (!res.ok) {
+				quote = null;
+				quoteError = payload.error ?? 'Could not calculate quote.';
+				return;
+			}
+
+			quote = payload as QuoteResponse;
+		} catch (err) {
+			quote = null;
+			quoteError = err instanceof Error ? err.message : 'Network error calculating quote.';
+		} finally {
+			quoteLoading = false;
+		}
+	}
+
+	function scheduleQuoteRefresh() {
+		bookingSuccess = '';
+		bookingError = '';
+		if (quoteTimer) clearTimeout(quoteTimer);
+		quoteTimer = setTimeout(() => {
+			void refreshAvailability();
+			void fetchQuote();
+		}, 200);
+	}
+
+	function adjustItemQty(id: string, delta: number) {
+		const next = Math.max(0, (itemQuantities[id] ?? 0) + delta);
+		itemQuantities = { ...itemQuantities, [id]: next };
+		scheduleQuoteRefresh();
+	}
+
+	function adjustPackageQty(id: string, delta: number) {
+		const next = Math.max(0, (packageQuantities[id] ?? 0) + delta);
+		packageQuantities = { ...packageQuantities, [id]: next };
+		scheduleQuoteRefresh();
+	}
+
+	async function handleAuthSubmit(event: SubmitEvent) {
+		event.preventDefault();
+		if (!supabase) return;
+
+		authLoading = true;
+		authError = '';
+		authMessage = '';
+		try {
+			if (authMode === 'signin') {
+				const { error } = await supabase.auth.signInWithPassword({
+					email: authEmail.trim(),
+					password: authPassword
+				});
+				if (error) throw error;
+				showAuthModal = false;
+				authPassword = '';
+			} else {
+				const { error } = await supabase.auth.signUp({
+					email: authEmail.trim(),
+					password: authPassword
+				});
+				if (error) throw error;
+				authMessage = 'Account created. Check your email if confirmation is enabled, then sign in.';
+				authMode = 'signin';
+				authPassword = '';
+			}
+		} catch (err) {
+			authError = err instanceof Error ? err.message : 'Authentication failed.';
+		} finally {
+			authLoading = false;
+		}
+	}
+
+	async function handleSignOut() {
+		if (!supabase) return;
+		await supabase.auth.signOut();
+		sessionUser = null;
+		accessToken = '';
+		profile = null;
+		bookings = [];
+		scheduleQuoteRefresh();
+	}
+
+	async function submitBooking() {
+		bookingError = '';
+		bookingSuccess = '';
+
+		if (!sessionUser || !accessToken) {
+			showAuthModal = true;
+			authMode = 'signin';
+			authError = 'Sign in to complete your booking.';
+			return;
+		}
+
+		const range = getIsoRange();
+		if (!range || requestedLineItems.length === 0) {
+			bookingError = 'Choose valid dates and at least one item or package.';
+			return;
+		}
+
+		bookingLoading = true;
+		try {
+			const res = await fetch('/api/bookings', {
+				method: 'POST',
+				headers: {
+					'Content-Type': 'application/json',
+					Authorization: `Bearer ${accessToken}`
+				},
+				body: JSON.stringify({
+					start_at: range.startIso,
+					end_at: range.endIso,
+					items: requestedLineItems,
+					notes: notes.trim() || null
+				})
+			});
+
+			const payload = await res.json();
+			if (!res.ok) {
+				bookingError = payload.error ?? 'Booking failed.';
+				return;
+			}
+
+			bookingSuccess = `Booking confirmed (#${String(payload.id).slice(0, 8)}). Total: ${formatCurrency(
+				payload.quote?.total_price ?? quote?.total_price ?? 0
+			)}.`;
+			itemQuantities = {};
+			packageQuantities = {};
+			notes = '';
+			quote = null;
+
+			await Promise.all([refreshAvailability(), loadProfileAndBookings(sessionUser.id, accessToken)]);
+		} catch (err) {
+			bookingError = err instanceof Error ? err.message : 'Network error submitting booking.';
+		} finally {
+			bookingLoading = false;
+		}
+	}
+
+	function formatDateRange(start: string, end: string): string {
+		const opts: Intl.DateTimeFormatOptions = {
+			month: 'short',
+			day: 'numeric',
+			year: 'numeric',
+			hour: 'numeric',
+			minute: '2-digit'
+		};
+		return `${new Date(start).toLocaleString('en-US', opts)} — ${new Date(end).toLocaleString(
+			'en-US',
+			opts
+		)}`;
+	}
+
+	onMount(() => {
+		let unsubscribe: (() => void) | undefined;
+
+		try {
+			const client = getSupabaseBrowserClient();
+			supabase = client;
+
+			void client.auth.getSession().then(({ data }) => {
+				if (data.session) {
+					sessionUser = data.session.user;
+					accessToken = data.session.access_token;
+					void loadProfileAndBookings(data.session.user.id, data.session.access_token);
+				}
+			});
+
+			const { data: listener } = client.auth.onAuthStateChange((_event, session) => {
+				sessionUser = session?.user ?? null;
+				accessToken = session?.access_token ?? '';
+				if (session?.user) {
+					void loadProfileAndBookings(session.user.id, session.access_token);
+				} else {
+					profile = null;
+					bookings = [];
+				}
+				if (requestedLineItems.length > 0) {
+					void fetchQuote();
+				}
+			});
+			unsubscribe = () => listener.subscription.unsubscribe();
+
+			void loadCatalog();
+		} catch (err) {
+			envError = err instanceof Error ? err.message : 'Supabase is not configured.';
+			catalogLoading = false;
+		}
+
+		return () => {
+			unsubscribe?.();
+			if (quoteTimer) clearTimeout(quoteTimer);
+		};
+	});
+</script>
+
+<div class="page">
+	<header class="topbar">
+		<div class="brand">
+			<div class="brand-mark">A</div>
+			<div>
+				<h1>Company A, LLC</h1>
+				<p class="subtitle">Equipment &amp; Package Reservations</p>
+			</div>
+		</div>
+
+		<div class="auth-actions">
+			{#if sessionUser}
+				<span class="tier-badge" title="Active Pricing Tier">
+					{currentTierName}
+					{#if currentTierDiscount > 0}
+						({currentTierDiscount}% off)
+					{/if}
+				</span>
+				<span class="user-email">{sessionUser.email}</span>
+				<button class="btn btn-secondary" onclick={handleSignOut}>Sign out</button>
+			{:else}
+				<span class="tier-badge">Standard Pricing</span>
+				<button
+					class="btn btn-primary"
+					onclick={() => {
+						authError = '';
+						authMessage = '';
+						showAuthModal = true;
+					}}
+				>
+					Sign in
+				</button>
+			{/if}
+		</div>
+	</header>
+
+	{#if envError}
+		<div class="alert alert-warning">
+			<strong>Configuration needed:</strong> {envError}
+		</div>
+	{/if}
+
+	<section class="card date-bar" aria-label="Booking Dates">
+		<div class="field">
+			<label for="start-at">Start Date &amp; Time</label>
+			<input
+				id="start-at"
+				type="datetime-local"
+				bind:value={startAtLocal}
+				onchange={scheduleQuoteRefresh}
+			/>
+		</div>
+		<div class="field">
+			<label for="end-at">End Date &amp; Time</label>
+			<input
+				id="end-at"
+				type="datetime-local"
+				bind:value={endAtLocal}
+				onchange={scheduleQuoteRefresh}
+			/>
+		</div>
+		<div class="date-bar-action">
+			<button class="btn btn-secondary" onclick={scheduleQuoteRefresh} disabled={catalogLoading}>
+				Refresh Availability
+			</button>
+		</div>
+	</section>
+
+	<main class="layout">
+		<div class="catalog">
+			{#if catalogLoading}
+				<div class="card empty-state">Loading live inventory and packages…</div>
+			{:else if catalogError}
+				<div class="alert alert-danger">{catalogError}</div>
+			{:else}
+				<section class="section">
+					<h2>Configured Packages</h2>
+					{#if packages.length === 0}
+						<div class="card empty-state">No active packages configured yet.</div>
+					{:else}
+						<div class="grid">
+							{#each packages as pkg (pkg.id)}
+								{@const pricing = computePackageUnitPrice(pkg, itemsById)}
+								{@const available = calculatePackageAvailability(pkg, availableByItemId)}
+								{@const qty = packageQuantities[pkg.id] ?? 0}
+								<article class="card item-card" class:selected={qty > 0}>
+									<div class="item-head">
+										<div>
+											<h3>{pkg.name}</h3>
+											<span class="pill">
+												{pricing.mode === 'fixed_price'
+													? 'Flat Package Rate'
+													: `${pkg.discount_pct}% Bundle Discount`}
+											</span>
+										</div>
+										<div class="price">
+											<strong>{formatCurrency(pricing.unitPrice)}</strong>
+											<span>/ day</span>
+										</div>
+									</div>
+
+									{#if pkg.description}
+										<p class="desc">{pkg.description}</p>
+									{/if}
+
+									{#if pkg.package_items && pkg.package_items.length > 0}
+										<ul class="bundle-list">
+											{#each pkg.package_items as ref}
+												<li>
+													{ref.qty}× {ref.inventory_item?.name ?? 'Inventory item'}
+												</li>
+											{/each}
+										</ul>
+									{/if}
+
+									<div class="item-foot">
+										<span
+											class="avail"
+											class:avail-ok={available > 0}
+											class:avail-out={available === 0}
+										>
+											{available > 0 ? `${available} available` : 'Unavailable for dates'}
+										</span>
+										<div class="stepper">
+											<button
+												type="button"
+												onclick={() => adjustPackageQty(pkg.id, -1)}
+												disabled={qty <= 0}
+												aria-label={`Remove one ${pkg.name}`}
+											>
+												−
+											</button>
+											<span>{qty}</span>
+											<button
+												type="button"
+												onclick={() => adjustPackageQty(pkg.id, 1)}
+												disabled={qty >= available}
+												aria-label={`Add one ${pkg.name}`}
+											>
+												+
+											</button>
+										</div>
+									</div>
+								</article>
+							{/each}
+						</div>
+					{/if}
+				</section>
+
+				<section class="section">
+					<h2>Individual Inventory Items</h2>
+					{#if inventoryItems.length === 0}
+						<div class="card empty-state">No active inventory items found.</div>
+					{:else}
+						<div class="grid">
+							{#each inventoryItems as item (item.id)}
+								{@const available = availableByItemId.get(item.id) ?? item.total_qty}
+								{@const qty = itemQuantities[item.id] ?? 0}
+								<article class="card item-card" class:selected={qty > 0}>
+									<div class="item-head">
+										<div>
+											<h3>{item.name}</h3>
+											<span class="sku">{item.sku}</span>
+										</div>
+										<div class="price">
+											<strong>{formatCurrency(Number(item.unit_price))}</strong>
+											<span>/ day</span>
+										</div>
+									</div>
+
+									{#if item.description}
+										<p class="desc">{item.description}</p>
+									{/if}
+
+									<div class="item-foot">
+										<span
+											class="avail"
+											class:avail-ok={available > 0}
+											class:avail-out={available === 0}
+										>
+											{available} of {item.total_qty} available
+										</span>
+										<div class="stepper">
+											<button
+												type="button"
+												onclick={() => adjustItemQty(item.id, -1)}
+												disabled={qty <= 0}
+												aria-label={`Remove one ${item.name}`}
+											>
+												−
+											</button>
+											<span>{qty}</span>
+											<button
+												type="button"
+												onclick={() => adjustItemQty(item.id, 1)}
+												disabled={qty >= available}
+												aria-label={`Add one ${item.name}`}
+											>
+												+
+											</button>
+										</div>
+									</div>
+								</article>
+							{/each}
+						</div>
+					{/if}
+				</section>
+			{/if}
+		</div>
+
+		<aside class="sidebar">
+			<div class="card quote-card">
+				<h2>Quote Summary</h2>
+
+				{#if bookingSuccess}
+					<div class="alert alert-success">{bookingSuccess}</div>
+				{/if}
+
+				{#if bookingError}
+					<div class="alert alert-danger">{bookingError}</div>
+				{/if}
+
+				{#if quoteError}
+					<div class="alert alert-danger">{quoteError}</div>
+				{/if}
+
+				{#if totalSelectedCount === 0}
+					<p class="muted">
+						Select one or more packages or individual items to preview your live availability and
+						tier-adjusted quote.
+					</p>
+				{:else if quoteLoading}
+					<p class="muted">Calculating server-side quote…</p>
+				{:else if quote}
+					<div class="quote-lines">
+						{#each quote.line_items as line}
+							<div class="quote-line">
+								<div>
+									<strong>{line.qty}× {line.name}</strong>
+									<small>
+										{formatCurrency(line.unit_price)}/day × {line.days} day{line.days === 1
+											? ''
+											: 's'}
+									</small>
+								</div>
+								<span>{formatCurrency(line.line_total)}</span>
+							</div>
+						{/each}
+					</div>
+
+					<div class="totals">
+						<div class="total-row">
+							<span>Subtotal</span>
+							<span>{formatCurrency(quote.subtotal)}</span>
+						</div>
+						<div class="total-row">
+							<span>Tier Discount ({quote.pricing_tier} {quote.discount_pct}%)</span>
+							<span class="discount">−{formatCurrency(quote.discount_amount)}</span>
+						</div>
+						<div class="total-row grand">
+							<span>Estimated Total</span>
+							<span>{formatCurrency(quote.total_price)}</span>
+						</div>
+					</div>
+
+					{#if !quote.availability_ok && quote.shortages.length > 0}
+						<div class="alert alert-danger">
+							<strong>Insufficient inventory:</strong>
+							<ul class="shortage-list">
+								{#each quote.shortages as shortage}
+									<li>
+										{shortage.name}: requested {shortage.requested_qty}, available
+										{shortage.available_qty}
+									</li>
+								{/each}
+							</ul>
+						</div>
+					{/if}
+
+					<div class="field">
+						<label for="booking-notes">Notes (optional)</label>
+						<textarea
+							id="booking-notes"
+							rows="2"
+							placeholder="Pickup window, site contact, or special instructions…"
+							bind:value={notes}
+						></textarea>
+					</div>
+
+					<button
+						class="btn btn-primary btn-block"
+						onclick={submitBooking}
+						disabled={bookingLoading || !quote.availability_ok}
+					>
+						{#if bookingLoading}
+							Submitting Booking…
+						{:else if sessionUser}
+							Confirm Booking
+						{:else}
+							Sign In to Book
+						{/if}
+					</button>
+				{/if}
+			</div>
+
+			{#if sessionUser}
+				<div class="card bookings-card">
+					<h3>Your Recent Bookings</h3>
+					{#if bookings.length === 0}
+						<p class="muted">You have no bookings yet.</p>
+					{:else}
+						<ul class="booking-history">
+							{#each bookings as booking (booking.id)}
+								<li>
+									<div class="booking-head">
+										<span class="status status-{booking.status}">{booking.status}</span>
+										<strong>{formatCurrency(Number(booking.total_price))}</strong>
+									</div>
+									<p class="booking-dates">{formatDateRange(booking.start_at, booking.end_at)}</p>
+									<small class="muted">
+										{booking.pricing_tier_snapshot} tier •
+										{booking.booking_items?.map((bi) => `${bi.qty}× ${bi.item_name_snapshot}`).join(', ') ?? ''}
+									</small>
+								</li>
+							{/each}
+						</ul>
+					{/if}
+				</div>
+			{/if}
+		</aside>
+	</main>
+</div>
+
+{#if showAuthModal}
+	<div class="modal-backdrop" role="presentation" onclick={() => (showAuthModal = false)}>
+		<div
+			class="modal card"
+			role="dialog"
+			aria-modal="true"
+			aria-labelledby="auth-modal-title"
+			onclick={(event) => event.stopPropagation()}
+			onkeydown={(event) => {
+				if (event.key === 'Escape') showAuthModal = false;
+			}}
+			tabindex="-1"
+		>
+			<div class="modal-head">
+				<h2 id="auth-modal-title">
+					{authMode === 'signin' ? 'Sign in to Company A' : 'Create Customer Account'}
+				</h2>
+				<button class="close-btn" onclick={() => (showAuthModal = false)} aria-label="Close">
+					×
+				</button>
+			</div>
+
+			{#if authError}
+				<div class="alert alert-danger">{authError}</div>
+			{/if}
+			{#if authMessage}
+				<div class="alert alert-success">{authMessage}</div>
+			{/if}
+
+			<form onsubmit={handleAuthSubmit} class="auth-form">
+				<div class="field">
+					<label for="auth-email">Email</label>
+					<input id="auth-email" type="email" required bind:value={authEmail} />
+				</div>
+				<div class="field">
+					<label for="auth-password">Password</label>
+					<input
+						id="auth-password"
+						type="password"
+						required
+						minlength="6"
+						bind:value={authPassword}
+					/>
+				</div>
+				<button class="btn btn-primary btn-block" type="submit" disabled={authLoading}>
+					{authLoading
+						? 'Please wait…'
+						: authMode === 'signin'
+							? 'Sign in'
+							: 'Create Account'}
+				</button>
+			</form>
+
+			<p class="auth-switch">
+				{#if authMode === 'signin'}
+					New customer?
+					<button class="link-btn" onclick={() => (authMode = 'signup')}>Create an account</button>
+				{:else}
+					Already have an account?
+					<button class="link-btn" onclick={() => (authMode = 'signin')}>Sign in</button>
+				{/if}
+			</p>
+		</div>
+	</div>
+{/if}
+
+<style>
+	.page {
+		max-width: 1200px;
+		margin: 0 auto;
+		padding: 1.5rem 1rem 3rem;
+	}
+
+	.topbar {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: space-between;
+		gap: 1rem;
+		margin-bottom: 1.25rem;
+	}
+
+	.brand {
+		display: flex;
+		align-items: center;
+		gap: 0.75rem;
+	}
+
+	.brand-mark {
+		width: 42px;
+		height: 42px;
+		border-radius: 10px;
+		background: var(--primary);
+		color: #fff;
+		display: grid;
+		place-items: center;
+		font-weight: 800;
+		font-size: 1.25rem;
+	}
+
+	.brand h1 {
+		margin: 0;
+		font-size: 1.35rem;
+		line-height: 1.2;
+	}
+
+	.subtitle {
+		margin: 0;
+		font-size: 0.875rem;
+		color: var(--text-muted);
+	}
+
+	.auth-actions {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.65rem;
+	}
+
+	.user-email {
+		font-size: 0.875rem;
+		color: var(--text-muted);
+	}
+
+	.tier-badge {
+		background: var(--primary-soft);
+		color: var(--primary);
+		font-size: 0.8rem;
+		font-weight: 600;
+		padding: 0.3rem 0.65rem;
+		border-radius: 999px;
+	}
+
+	.card {
+		background: var(--surface);
+		border: 1px solid var(--border);
+		border-radius: var(--radius);
+		box-shadow: var(--shadow);
+		padding: 1.15rem;
+	}
+
+	.date-bar {
+		display: grid;
+		grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+		gap: 1rem;
+		align-items: end;
+		margin-bottom: 1.25rem;
+	}
+
+	.date-bar-action {
+		display: flex;
+		justify-content: flex-start;
+	}
+
+	.layout {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) 360px;
+		gap: 1.25rem;
+		align-items: start;
+	}
+
+	@media (max-width: 960px) {
+		.layout {
+			grid-template-columns: 1fr;
+		}
+	}
+
+	.section {
+		margin-bottom: 1.5rem;
+	}
+
+	.section h2 {
+		font-size: 1.1rem;
+		margin: 0 0 0.75rem;
+	}
+
+	.grid {
+		display: grid;
+		grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
+		gap: 0.9rem;
+	}
+
+	.item-card {
+		display: flex;
+		flex-direction: column;
+		gap: 0.65rem;
+		transition: border-color 0.15s ease;
+	}
+
+	.item-card.selected {
+		border-color: var(--primary);
+		box-shadow: 0 0 0 2px var(--primary-soft);
+	}
+
+	.item-head {
+		display: flex;
+		justify-content: space-between;
+		gap: 0.75rem;
+		align-items: flex-start;
+	}
+
+	.item-head h3 {
+		margin: 0 0 0.2rem;
+		font-size: 1rem;
+	}
+
+	.sku {
+		font-size: 0.75rem;
+		color: var(--text-muted);
+		font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+	}
+
+	.pill {
+		display: inline-block;
+		font-size: 0.72rem;
+		font-weight: 600;
+		padding: 0.15rem 0.5rem;
+		border-radius: 999px;
+		background: var(--surface-muted);
+		color: var(--text-muted);
+	}
+
+	.price {
+		text-align: right;
+		white-space: nowrap;
+	}
+
+	.price strong {
+		font-size: 1.05rem;
+		display: block;
+	}
+
+	.price span {
+		font-size: 0.75rem;
+		color: var(--text-muted);
+	}
+
+	.desc {
+		margin: 0;
+		font-size: 0.875rem;
+		color: var(--text-muted);
+	}
+
+	.bundle-list {
+		margin: 0;
+		padding-left: 1.15rem;
+		font-size: 0.82rem;
+		color: var(--text-muted);
+	}
+
+	.item-foot {
+		margin-top: auto;
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.75rem;
+		padding-top: 0.4rem;
+		border-top: 1px solid var(--surface-muted);
+	}
+
+	.avail {
+		font-size: 0.8rem;
+		font-weight: 600;
+	}
+
+	.avail-ok {
+		color: var(--success);
+	}
+
+	.avail-out {
+		color: var(--danger);
+	}
+
+	.stepper {
+		display: inline-flex;
+		align-items: center;
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		overflow: hidden;
+		background: var(--surface);
+	}
+
+	.stepper button {
+		width: 30px;
+		height: 30px;
+		border: 0;
+		background: var(--surface-muted);
+		cursor: pointer;
+		font-weight: 700;
+	}
+
+	.stepper button:disabled {
+		opacity: 0.4;
+		cursor: not-allowed;
+	}
+
+	.stepper span {
+		min-width: 28px;
+		text-align: center;
+		font-size: 0.875rem;
+		font-weight: 600;
+	}
+
+	.sidebar {
+		display: flex;
+		flex-direction: column;
+		gap: 1rem;
+		position: sticky;
+		top: 1rem;
+	}
+
+	.quote-card h2,
+	.bookings-card h3 {
+		margin: 0 0 0.75rem;
+		font-size: 1.05rem;
+	}
+
+	.quote-lines {
+		display: flex;
+		flex-direction: column;
+		gap: 0.6rem;
+		margin-bottom: 0.9rem;
+	}
+
+	.quote-line {
+		display: flex;
+		justify-content: space-between;
+		gap: 0.5rem;
+		font-size: 0.875rem;
+	}
+
+	.quote-line small {
+		display: block;
+		color: var(--text-muted);
+		font-size: 0.76rem;
+	}
+
+	.totals {
+		border-top: 1px solid var(--border);
+		padding-top: 0.7rem;
+		margin-bottom: 0.9rem;
+		display: flex;
+		flex-direction: column;
+		gap: 0.35rem;
+		font-size: 0.875rem;
+	}
+
+	.total-row {
+		display: flex;
+		justify-content: space-between;
+	}
+
+	.total-row.grand {
+		border-top: 1px dashed var(--border);
+		padding-top: 0.45rem;
+		margin-top: 0.2rem;
+		font-weight: 700;
+		font-size: 1rem;
+	}
+
+	.discount {
+		color: var(--success);
+		font-weight: 600;
+	}
+
+	.field {
+		display: flex;
+		flex-direction: column;
+		gap: 0.3rem;
+		margin-bottom: 0.75rem;
+	}
+
+	.date-bar .field {
+		margin-bottom: 0;
+	}
+
+	label {
+		font-size: 0.82rem;
+		font-weight: 600;
+		color: var(--text-muted);
+	}
+
+	input,
+	textarea {
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		padding: 0.55rem 0.7rem;
+		background: var(--surface);
+		font-size: 0.9rem;
+	}
+
+	input:focus,
+	textarea:focus {
+		outline: 2px solid var(--primary-soft);
+		border-color: var(--primary);
+	}
+
+	.btn {
+		border: 1px solid transparent;
+		border-radius: 8px;
+		padding: 0.55rem 0.95rem;
+		font-size: 0.9rem;
+		font-weight: 600;
+		cursor: pointer;
+		transition: background 0.15s ease;
+	}
+
+	.btn:disabled {
+		opacity: 0.55;
+		cursor: not-allowed;
+	}
+
+	.btn-primary {
+		background: var(--primary);
+		color: #fff;
+	}
+
+	.btn-primary:hover:not(:disabled) {
+		background: var(--primary-hover);
+	}
+
+	.btn-secondary {
+		background: var(--surface);
+		border-color: var(--border);
+		color: var(--text);
+	}
+
+	.btn-secondary:hover:not(:disabled) {
+		background: var(--surface-muted);
+	}
+
+	.btn-block {
+		width: 100%;
+	}
+
+	.alert {
+		border-radius: 8px;
+		padding: 0.65rem 0.8rem;
+		font-size: 0.85rem;
+		margin-bottom: 0.85rem;
+	}
+
+	.alert-success {
+		background: var(--success-soft);
+		color: var(--success);
+	}
+
+	.alert-danger {
+		background: var(--danger-soft);
+		color: var(--danger);
+	}
+
+	.alert-warning {
+		background: var(--warning-soft);
+		color: var(--warning);
+	}
+
+	.shortage-list {
+		margin: 0.35rem 0 0;
+		padding-left: 1.15rem;
+	}
+
+	.muted {
+		color: var(--text-muted);
+		font-size: 0.875rem;
+		margin: 0;
+	}
+
+	.empty-state {
+		text-align: center;
+		color: var(--text-muted);
+		padding: 2rem;
+	}
+
+	.booking-history {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 0.7rem;
+	}
+
+	.booking-history li {
+		border-top: 1px solid var(--surface-muted);
+		padding-top: 0.6rem;
+	}
+
+	.booking-head {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		margin-bottom: 0.2rem;
+	}
+
+	.booking-dates {
+		margin: 0 0 0.15rem;
+		font-size: 0.8rem;
+		color: var(--text);
+	}
+
+	.status {
+		text-transform: capitalize;
+		font-size: 0.72rem;
+		font-weight: 700;
+		padding: 0.15rem 0.5rem;
+		border-radius: 999px;
+		background: var(--surface-muted);
+	}
+
+	.status-confirmed {
+		background: var(--success-soft);
+		color: var(--success);
+	}
+
+	.status-cancelled {
+		background: var(--danger-soft);
+		color: var(--danger);
+	}
+
+	.modal-backdrop {
+		position: fixed;
+		inset: 0;
+		background: rgba(15, 23, 42, 0.45);
+		display: grid;
+		place-items: center;
+		padding: 1rem;
+		z-index: 50;
+	}
+
+	.modal {
+		width: 100%;
+		max-width: 400px;
+		padding: 1.3rem;
+	}
+
+	.modal-head {
+		display: flex;
+		justify-content: space-between;
+		align-items: center;
+		margin-bottom: 0.9rem;
+	}
+
+	.modal-head h2 {
+		margin: 0;
+		font-size: 1.1rem;
+	}
+
+	.close-btn {
+		border: 0;
+		background: transparent;
+		font-size: 1.4rem;
+		line-height: 1;
+		cursor: pointer;
+		color: var(--text-muted);
+	}
+
+	.auth-switch {
+		margin: 0.9rem 0 0;
+		font-size: 0.85rem;
+		text-align: center;
+		color: var(--text-muted);
+	}
+
+	.link-btn {
+		border: 0;
+		background: transparent;
+		color: var(--primary);
+		font-weight: 600;
+		cursor: pointer;
+		padding: 0;
+	}
+</style>
