@@ -4,7 +4,9 @@
 	import { getSupabaseBrowserClient } from '$lib/supabase';
 	import {
 		calculatePackageAvailability,
+		computeCartAllocation,
 		computePackageUnitPrice,
+		computeRemainingByItemId,
 		formatCurrency
 	} from '$lib/pricing';
 	import type {
@@ -74,8 +76,11 @@
 
 	let itemsById = $derived(new Map(inventoryItems.map((item) => [item.id, item])));
 
+	// Baseline available quantities from the server RPC (before current cart selection)
 	let availableByItemId = $derived(
-		new Map(availabilityRows.map((row) => [row.inventory_item_id, row.available_qty]))
+		availabilityRows.length > 0
+			? new Map(availabilityRows.map((row) => [row.inventory_item_id, row.available_qty]))
+			: new Map(inventoryItems.map((item) => [item.id, item.total_qty]))
 	);
 
 	let requestedLineItems: RequestedLineItem[] = $derived([
@@ -87,9 +92,23 @@
 			.map(([id, qty]) => ({ type: 'item' as const, id, qty }))
 	]);
 
-	let totalSelectedCount = $derived(
-		requestedLineItems.reduce((sum, entry) => sum + entry.qty, 0)
+	// Combined underlying inventory allocation across ALL selected packages + standalone items
+	let cartAllocation = $derived(computeCartAllocation(requestedLineItems, packages));
+
+	// Remaining unallocated inventory available to add to the current cart
+	let remainingByItemId = $derived(
+		computeRemainingByItemId(availableByItemId, cartAllocation.total)
 	);
+
+	let selectedPackageCount = $derived(
+		Object.values(packageQuantities).reduce((sum, qty) => sum + (qty > 0 ? qty : 0), 0)
+	);
+
+	let selectedItemCount = $derived(
+		Object.values(itemQuantities).reduce((sum, qty) => sum + (qty > 0 ? qty : 0), 0)
+	);
+
+	let totalSelectedCount = $derived(selectedPackageCount + selectedItemCount);
 
 	let currentTierName = $derived(profile?.pricing_tier?.name ?? 'Standard');
 	let currentTierDiscount = $derived(Number(profile?.pricing_tier?.discount_pct ?? 0));
@@ -230,7 +249,7 @@
 		quoteTimer = setTimeout(() => {
 			void refreshAvailability();
 			void fetchQuote();
-		}, 200);
+		}, 180);
 	}
 
 	function adjustItemQty(id: string, delta: number) {
@@ -243,6 +262,23 @@
 		const next = Math.max(0, (packageQuantities[id] ?? 0) + delta);
 		packageQuantities = { ...packageQuantities, [id]: next };
 		scheduleQuoteRefresh();
+	}
+
+	function removeLineItem(type: 'item' | 'package', id: string) {
+		if (type === 'package') {
+			packageQuantities = { ...packageQuantities, [id]: 0 };
+		} else {
+			itemQuantities = { ...itemQuantities, [id]: 0 };
+		}
+		scheduleQuoteRefresh();
+	}
+
+	function clearSelection() {
+		itemQuantities = {};
+		packageQuantities = {};
+		quote = null;
+		quoteError = '';
+		bookingError = '';
 	}
 
 	async function handleAuthSubmit(event: SubmitEvent) {
@@ -476,14 +512,18 @@
 				<div class="alert alert-danger">{catalogError}</div>
 			{:else}
 				<section class="section">
-					<h2>Configured Packages</h2>
+					<div class="section-head">
+						<h2>Configured Packages</h2>
+						<span class="section-hint">Select one or more packages and combine with individual items below.</span>
+					</div>
 					{#if packages.length === 0}
 						<div class="card empty-state">No active packages configured yet.</div>
 					{:else}
 						<div class="grid">
 							{#each packages as pkg (pkg.id)}
 								{@const pricing = computePackageUnitPrice(pkg, itemsById)}
-								{@const available = calculatePackageAvailability(pkg, availableByItemId)}
+								{@const totalAvailable = calculatePackageAvailability(pkg, availableByItemId)}
+								{@const additionalAvailable = calculatePackageAvailability(pkg, remainingByItemId)}
 								{@const qty = packageQuantities[pkg.id] ?? 0}
 								<article class="card item-card" class:selected={qty > 0}>
 									<div class="item-head">
@@ -518,10 +558,18 @@
 									<div class="item-foot">
 										<span
 											class="avail"
-											class:avail-ok={available > 0}
-											class:avail-out={available === 0}
+											class:avail-ok={additionalAvailable > 0 || qty > 0}
+											class:avail-out={additionalAvailable === 0 && qty === 0}
 										>
-											{available > 0 ? `${available} available` : 'Unavailable for dates'}
+											{#if totalAvailable === 0}
+												Unavailable for dates
+											{:else if qty > 0 && additionalAvailable === 0}
+												Max selected ({qty})
+											{:else if totalSelectedCount > 0}
+												{additionalAvailable} more available
+											{:else}
+												{totalAvailable} available
+											{/if}
 										</span>
 										<div class="stepper">
 											<button
@@ -536,7 +584,7 @@
 											<button
 												type="button"
 												onclick={() => adjustPackageQty(pkg.id, 1)}
-												disabled={qty >= available}
+												disabled={additionalAvailable <= 0}
 												aria-label={`Add one ${pkg.name}`}
 											>
 												+
@@ -550,13 +598,18 @@
 				</section>
 
 				<section class="section">
-					<h2>Individual Inventory Items</h2>
+					<div class="section-head">
+						<h2>Individual Inventory Items</h2>
+						<span class="section-hint">Remaining counts reflect units already reserved by selected packages.</span>
+					</div>
 					{#if inventoryItems.length === 0}
 						<div class="card empty-state">No active inventory items found.</div>
 					{:else}
 						<div class="grid">
 							{#each inventoryItems as item (item.id)}
-								{@const available = availableByItemId.get(item.id) ?? item.total_qty}
+								{@const baselineAvail = availableByItemId.get(item.id) ?? item.total_qty}
+								{@const fromPkgs = cartAllocation.fromPackages.get(item.id) ?? 0}
+								{@const remaining = remainingByItemId.get(item.id) ?? baselineAvail}
 								{@const qty = itemQuantities[item.id] ?? 0}
 								<article class="card item-card" class:selected={qty > 0}>
 									<div class="item-head">
@@ -575,13 +628,18 @@
 									{/if}
 
 									<div class="item-foot">
-										<span
-											class="avail"
-											class:avail-ok={available > 0}
-											class:avail-out={available === 0}
-										>
-											{available} of {item.total_qty} available
-										</span>
+										<div class="avail-wrap">
+											<span
+												class="avail"
+												class:avail-ok={remaining > 0 || qty > 0}
+												class:avail-out={remaining === 0 && qty === 0}
+											>
+												{remaining} of {baselineAvail} left
+											</span>
+											{#if fromPkgs > 0}
+												<small class="alloc-note">{fromPkgs} in packages</small>
+											{/if}
+										</div>
 										<div class="stepper">
 											<button
 												type="button"
@@ -595,7 +653,7 @@
 											<button
 												type="button"
 												onclick={() => adjustItemQty(item.id, 1)}
-												disabled={qty >= available}
+												disabled={remaining <= 0}
 												aria-label={`Add one ${item.name}`}
 											>
 												+
@@ -612,7 +670,21 @@
 
 		<aside class="sidebar">
 			<div class="card quote-card">
-				<h2>Quote Summary</h2>
+				<div class="quote-head">
+					<h2>Quote Summary</h2>
+					{#if totalSelectedCount > 0}
+						<button type="button" class="link-btn subtle-link" onclick={clearSelection}>
+							Clear all
+						</button>
+					{/if}
+				</div>
+
+				{#if totalSelectedCount > 0}
+					<p class="selection-summary">
+						{selectedPackageCount} package{selectedPackageCount === 1 ? '' : 's'}
+						• {selectedItemCount} individual item{selectedItemCount === 1 ? '' : 's'}
+					</p>
+				{/if}
 
 				{#if bookingSuccess}
 					<div class="alert alert-success">{bookingSuccess}</div>
@@ -628,27 +700,61 @@
 
 				{#if totalSelectedCount === 0}
 					<p class="muted">
-						Select one or more packages or individual items to preview your live availability and
-						tier-adjusted quote.
+						Select one or more packages and/or individual items to preview combined live
+						availability and your tier-adjusted quote.
 					</p>
 				{:else if quoteLoading}
 					<p class="muted">Calculating server-side quote…</p>
 				{:else if quote}
 					<div class="quote-lines">
-						{#each quote.line_items as line}
+						{#each quote.line_items as line (`${line.type}:${line.id}`)}
 							<div class="quote-line">
 								<div>
-									<strong>{line.qty}× {line.name}</strong>
+									<div class="quote-line-title">
+										<span class="type-chip type-{line.type}">
+											{line.type === 'package' ? 'Package' : 'Item'}
+										</span>
+										<strong>{line.qty}× {line.name}</strong>
+									</div>
 									<small>
 										{formatCurrency(line.unit_price)}/day × {line.days} day{line.days === 1
 											? ''
 											: 's'}
 									</small>
 								</div>
-								<span>{formatCurrency(line.line_total)}</span>
+								<div class="quote-line-right">
+									<span>{formatCurrency(line.line_total)}</span>
+									<button
+										type="button"
+										class="remove-btn"
+										onclick={() => removeLineItem(line.type, line.id)}
+										aria-label={`Remove ${line.name}`}
+									>
+										Remove
+									</button>
+								</div>
 							</div>
 						{/each}
 					</div>
+
+					{#if quote.inventory_demand && quote.inventory_demand.length > 0}
+						<details class="demand-details">
+							<summary>Inventory allocation ({quote.inventory_demand.length} SKUs)</summary>
+							<ul class="demand-list">
+								{#each quote.inventory_demand as demand (demand.inventory_item_id)}
+									<li class:demand-short={demand.total_requested_qty > demand.available_qty}>
+										<span>{demand.name}</span>
+										<span class="demand-nums">
+											{demand.total_requested_qty}/{demand.available_qty}
+											{#if demand.from_packages_qty > 0 && demand.standalone_qty > 0}
+												<small>({demand.from_packages_qty} pkg + {demand.standalone_qty} solo)</small>
+											{/if}
+										</span>
+									</li>
+								{/each}
+							</ul>
+						</details>
+					{/if}
 
 					<div class="totals">
 						<div class="total-row">
@@ -889,7 +995,7 @@
 
 	.layout {
 		display: grid;
-		grid-template-columns: minmax(0, 1fr) 360px;
+		grid-template-columns: minmax(0, 1fr) 370px;
 		gap: 1.25rem;
 		align-items: start;
 	}
@@ -904,9 +1010,23 @@
 		margin-bottom: 1.5rem;
 	}
 
+	.section-head {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		justify-content: space-between;
+		gap: 0.35rem 1rem;
+		margin-bottom: 0.75rem;
+	}
+
 	.section h2 {
 		font-size: 1.1rem;
-		margin: 0 0 0.75rem;
+		margin: 0;
+	}
+
+	.section-hint {
+		font-size: 0.8rem;
+		color: var(--text-muted);
 	}
 
 	.grid {
@@ -993,9 +1113,20 @@
 		border-top: 1px solid var(--surface-muted);
 	}
 
+	.avail-wrap {
+		display: flex;
+		flex-direction: column;
+		gap: 0.1rem;
+	}
+
 	.avail {
 		font-size: 0.8rem;
 		font-weight: 600;
+	}
+
+	.alloc-note {
+		font-size: 0.72rem;
+		color: var(--text-muted);
 	}
 
 	.avail-ok {
@@ -1044,17 +1175,40 @@
 		top: 1rem;
 	}
 
+	.quote-head {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 0.5rem;
+		margin-bottom: 0.35rem;
+	}
+
 	.quote-card h2,
 	.bookings-card h3 {
-		margin: 0 0 0.75rem;
+		margin: 0;
 		font-size: 1.05rem;
+	}
+
+	.bookings-card h3 {
+		margin-bottom: 0.75rem;
+	}
+
+	.selection-summary {
+		margin: 0 0 0.75rem;
+		font-size: 0.8rem;
+		color: var(--text-muted);
+	}
+
+	.subtle-link {
+		font-size: 0.8rem;
+		font-weight: 500;
 	}
 
 	.quote-lines {
 		display: flex;
 		flex-direction: column;
-		gap: 0.6rem;
-		margin-bottom: 0.9rem;
+		gap: 0.65rem;
+		margin-bottom: 0.85rem;
 	}
 
 	.quote-line {
@@ -1064,10 +1218,98 @@
 		font-size: 0.875rem;
 	}
 
+	.quote-line-title {
+		display: flex;
+		align-items: center;
+		gap: 0.35rem;
+		flex-wrap: wrap;
+	}
+
+	.type-chip {
+		font-size: 0.66rem;
+		font-weight: 700;
+		text-transform: uppercase;
+		letter-spacing: 0.02em;
+		padding: 0.1rem 0.4rem;
+		border-radius: 4px;
+	}
+
+	.type-package {
+		background: var(--primary-soft);
+		color: var(--primary);
+	}
+
+	.type-item {
+		background: var(--surface-muted);
+		color: var(--text-muted);
+	}
+
 	.quote-line small {
 		display: block;
 		color: var(--text-muted);
 		font-size: 0.76rem;
+		margin-top: 0.1rem;
+	}
+
+	.quote-line-right {
+		text-align: right;
+		white-space: nowrap;
+	}
+
+	.remove-btn {
+		display: block;
+		margin-left: auto;
+		margin-top: 0.15rem;
+		padding: 0;
+		border: 0;
+		background: transparent;
+		color: var(--danger);
+		font-size: 0.72rem;
+		cursor: pointer;
+	}
+
+	.demand-details {
+		border-top: 1px solid var(--surface-muted);
+		padding: 0.55rem 0;
+		margin-bottom: 0.4rem;
+		font-size: 0.8rem;
+	}
+
+	.demand-details summary {
+		cursor: pointer;
+		font-weight: 600;
+		color: var(--text-muted);
+	}
+
+	.demand-list {
+		list-style: none;
+		margin: 0.5rem 0 0;
+		padding: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 0.3rem;
+	}
+
+	.demand-list li {
+		display: flex;
+		justify-content: space-between;
+		gap: 0.5rem;
+		color: var(--text-muted);
+	}
+
+	.demand-list li.demand-short {
+		color: var(--danger);
+		font-weight: 600;
+	}
+
+	.demand-nums {
+		text-align: right;
+		white-space: nowrap;
+	}
+
+	.demand-nums small {
+		display: block;
+		font-size: 0.7rem;
 	}
 
 	.totals {
