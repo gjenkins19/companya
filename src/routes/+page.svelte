@@ -34,15 +34,15 @@
 	defaultEnd.setDate(defaultEnd.getDate() + 2);
 	defaultEnd.setHours(17, 0, 0, 0);
 
-	let supabase: SupabaseClient | null = $state(null);
+	let supabase = $state<SupabaseClient | null>(null);
 	let envError = $state('');
 
 	// Auth state
-	let sessionUser: User | null = $state(null);
+	let sessionUser = $state<User | null>(null);
 	let accessToken = $state('');
-	let profile: Profile | null = $state(null);
+	let profile = $state<Profile | null>(null);
 	let showAuthModal = $state(false);
-	let authMode: 'signin' | 'signup' = $state('signin');
+	let authMode = $state<'signin' | 'signup'>('signin');
 	let authEmail = $state('');
 	let authPassword = $state('');
 	let authLoading = $state(false);
@@ -52,20 +52,20 @@
 	// Catalog & availability state
 	let catalogLoading = $state(true);
 	let catalogError = $state('');
-	let inventoryItems: InventoryItem[] = $state([]);
-	let packages: PackageRecord[] = $state([]);
-	let availabilityRows: AvailabilityRow[] = $state([]);
-	let bookings: BookingSummary[] = $state([]);
+	let inventoryItems = $state<InventoryItem[]>([]);
+	let packages = $state<PackageRecord[]>([]);
+	let availabilityRows = $state<AvailabilityRow[]>([]);
+	let bookings = $state<BookingSummary[]>([]);
 
 	// Booking form state
 	let startAtLocal = $state(toLocalDateTimeInput(defaultStart));
 	let endAtLocal = $state(toLocalDateTimeInput(defaultEnd));
 	let notes = $state('');
-	let itemQuantities: Record<string, number> = $state({});
-	let packageQuantities: Record<string, number> = $state({});
+	let itemQuantities = $state<Record<string, number>>({});
+	let packageQuantities = $state<Record<string, number>>({});
 
 	// Quote & submission state
-	let quote: QuoteResponse | null = $state(null);
+	let quote = $state<QuoteResponse | null>(null);
 	let quoteLoading = $state(false);
 	let quoteError = $state('');
 	let bookingLoading = $state(false);
@@ -110,8 +110,8 @@
 
 	let totalSelectedCount = $derived(selectedPackageCount + selectedItemCount);
 
-	let currentTierName = $derived(profile?.pricing_tier?.name ?? 'Standard');
-	let currentTierDiscount = $derived(Number(profile?.pricing_tier?.discount_pct ?? 0));
+	let currentTierName = $derived.by(() => profile?.pricing_tier?.name ?? 'Standard');
+	let currentTierDiscount = $derived.by(() => Number(profile?.pricing_tier?.discount_pct ?? 0));
 
 	function getIsoRange(): { startIso: string; endIso: string } | null {
 		const startMs = Date.parse(startAtLocal);
