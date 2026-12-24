@@ -112,6 +112,9 @@
 
 	let currentTierName = $derived.by(() => profile?.pricing_tier?.name ?? 'Standard');
 	let currentTierDiscount = $derived.by(() => Number(profile?.pricing_tier?.discount_pct ?? 0));
+	let isStaffOrAdmin = $derived.by(
+		() => profile?.role === 'admin' || profile?.role === 'staff'
+	);
 
 	function getIsoRange(): { startIso: string; endIso: string } | null {
 		const startMs = Date.parse(startAtLocal);
@@ -455,6 +458,9 @@
 					{/if}
 				</span>
 				<span class="user-email">{sessionUser.email}</span>
+				{#if isStaffOrAdmin}
+					<a class="btn btn-secondary btn-link" href="/admin">Admin</a>
+				{/if}
 				<button class="btn btn-secondary" onclick={handleSignOut}>Sign out</button>
 			{:else}
 				<span class="tier-badge">Standard Pricing</span>
@@ -1404,6 +1410,12 @@
 
 	.btn-secondary:hover:not(:disabled) {
 		background: var(--surface-muted);
+	}
+
+	.btn-link {
+		text-decoration: none;
+		display: inline-flex;
+		align-items: center;
 	}
 
 	.btn-block {

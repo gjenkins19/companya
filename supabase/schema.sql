@@ -610,8 +610,13 @@ grant select on table public.inventory_items to anon, authenticated;
 grant select on table public.packages to anon, authenticated;
 grant select on table public.package_items to anon, authenticated;
 
-grant select on table public.profiles to authenticated;
-grant select, insert on table public.bookings to authenticated;
+grant insert, update, delete on table public.pricing_tiers to authenticated;
+grant insert, update, delete on table public.inventory_items to authenticated;
+grant insert, update, delete on table public.packages to authenticated;
+grant insert, update, delete on table public.package_items to authenticated;
+
+grant select, update on table public.profiles to authenticated;
+grant select, insert, update on table public.bookings to authenticated;
 grant select, insert on table public.booking_items to authenticated;
 
 alter table public.pricing_tiers enable row level security;
