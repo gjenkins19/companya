@@ -459,6 +459,7 @@
 				</span>
 				<span class="user-email">{sessionUser.email}</span>
 				{#if isStaffOrAdmin}
+					<a class="btn btn-secondary btn-link" href="/admin/calendar">Calendar</a>
 					<a class="btn btn-secondary btn-link" href="/admin">Admin</a>
 				{/if}
 				<button class="btn btn-secondary" onclick={handleSignOut}>Sign out</button>
