@@ -4,6 +4,31 @@ export function roundCurrency(value: number): number {
 	return Math.round((value + Number.EPSILON) * 100) / 100;
 }
 
+export function normalizeAndMergeLineItems(raw: unknown): RequestedLineItem[] {
+	if (!Array.isArray(raw)) return [];
+
+	const merged = new Map<string, RequestedLineItem>();
+	for (const entry of raw) {
+		if (typeof entry !== 'object' || entry === null) continue;
+		const record = entry as Record<string, unknown>;
+		const type = record.type === 'package' ? ('package' as const) : ('item' as const);
+		const id = typeof record.id === 'string' ? record.id.trim() : '';
+		const qty = Math.floor(Number(record.qty ?? 0));
+
+		if (!id || !Number.isFinite(qty) || qty <= 0) continue;
+
+		const key = `${type}:${id}`;
+		const existing = merged.get(key);
+		if (existing) {
+			existing.qty += qty;
+		} else {
+			merged.set(key, { type, id, qty });
+		}
+	}
+
+	return Array.from(merged.values());
+}
+
 export function calculateRentalDays(startAt: string, endAt: string): number {
 	const startMs = Date.parse(startAt);
 	const endMs = Date.parse(endAt);
@@ -56,6 +81,58 @@ export function calculatePackageAvailability(
 	}
 
 	return minPackages === Infinity ? 0 : Math.max(0, minPackages);
+}
+
+/**
+ * Computes how many underlying inventory units are allocated across all selected
+ * packages AND standalone items in the current cart.
+ */
+export function computeCartAllocation(
+	requests: RequestedLineItem[],
+	packages: PackageRecord[]
+): {
+	fromPackages: Map<string, number>;
+	standalone: Map<string, number>;
+	total: Map<string, number>;
+} {
+	const packagesById = new Map(packages.map((pkg) => [pkg.id, pkg]));
+	const fromPackages = new Map<string, number>();
+	const standalone = new Map<string, number>();
+	const total = new Map<string, number>();
+
+	for (const req of requests) {
+		if (req.qty <= 0) continue;
+
+		if (req.type === 'item') {
+			standalone.set(req.id, (standalone.get(req.id) ?? 0) + req.qty);
+			total.set(req.id, (total.get(req.id) ?? 0) + req.qty);
+		} else {
+			const pkg = packagesById.get(req.id);
+			if (!pkg) continue;
+			for (const ref of pkg.package_items ?? []) {
+				const units = ref.qty * req.qty;
+				fromPackages.set(
+					ref.inventory_item_id,
+					(fromPackages.get(ref.inventory_item_id) ?? 0) + units
+				);
+				total.set(ref.inventory_item_id, (total.get(ref.inventory_item_id) ?? 0) + units);
+			}
+		}
+	}
+
+	return { fromPackages, standalone, total };
+}
+
+export function computeRemainingByItemId(
+	availableByItemId: Map<string, number>,
+	allocatedByItemId: Map<string, number>
+): Map<string, number> {
+	const remaining = new Map<string, number>();
+	for (const [itemId, available] of availableByItemId.entries()) {
+		const allocated = allocatedByItemId.get(itemId) ?? 0;
+		remaining.set(itemId, Math.max(0, available - allocated));
+	}
+	return remaining;
 }
 
 export function buildLocalPreviewQuote(params: {

@@ -71,6 +71,16 @@ export interface QuoteLineItem {
 	line_total: number;
 }
 
+export interface InventoryDemandRow {
+	inventory_item_id: string;
+	sku?: string;
+	name: string;
+	from_packages_qty: number;
+	standalone_qty: number;
+	total_requested_qty: number;
+	available_qty: number;
+}
+
 export interface AvailabilityShortage {
 	inventory_item_id: string;
 	sku?: string;
@@ -89,6 +99,7 @@ export interface QuoteResponse {
 	discount_amount: number;
 	total_price: number;
 	line_items: QuoteLineItem[];
+	inventory_demand?: InventoryDemandRow[];
 	availability_ok: boolean;
 	shortages: AvailabilityShortage[];
 }

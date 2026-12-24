@@ -1,22 +1,7 @@
 import { json } from '@sveltejs/kit';
 import type { RequestHandler } from './$types';
 import { createSupabaseServerClient, extractBearerToken } from '$lib/supabaseServer';
-import type { RequestedLineItem } from '$lib/types';
-
-function normalizeItems(raw: unknown): RequestedLineItem[] {
-	if (!Array.isArray(raw)) return [];
-	return raw
-		.filter(
-			(entry): entry is Record<string, unknown> =>
-				typeof entry === 'object' && entry !== null
-		)
-		.map((entry) => ({
-			type: entry.type === 'package' ? ('package' as const) : ('item' as const),
-			id: typeof entry.id === 'string' ? entry.id.trim() : '',
-			qty: Math.floor(Number(entry.qty ?? 0))
-		}))
-		.filter((entry) => entry.id.length > 0 && Number.isFinite(entry.qty) && entry.qty > 0);
-}
+import { normalizeAndMergeLineItems } from '$lib/pricing';
 
 export const POST: RequestHandler = async ({ request }) => {
 	let body: Record<string, unknown>;
@@ -28,7 +13,7 @@ export const POST: RequestHandler = async ({ request }) => {
 
 	const startAt = typeof body.start_at === 'string' ? body.start_at.trim() : '';
 	const endAt = typeof body.end_at === 'string' ? body.end_at.trim() : '';
-	const items = normalizeItems(body.items);
+	const items = normalizeAndMergeLineItems(body.items);
 
 	if (!startAt || !endAt || Number.isNaN(Date.parse(startAt)) || Number.isNaN(Date.parse(endAt))) {
 		return json({ error: 'Valid ISO start_at and end_at timestamps are required.' }, { status: 400 });
