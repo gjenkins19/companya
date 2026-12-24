@@ -240,10 +240,10 @@ as $$
 	order by i.name;
 $$;
 
--- p_items JSONB format:
+-- p_items JSONB format (supports multiple packages AND standalone items together):
 -- [
---   { "type": "item", "id": "<inventory_item_uuid>", "qty": 2 },
---   { "type": "package", "id": "<package_uuid>", "qty": 1 }
+--   { "type": "package", "id": "<package_uuid>", "qty": 1 },
+--   { "type": "item", "id": "<inventory_item_uuid>", "qty": 2 }
 -- ]
 create or replace function public.compute_quote(
 	p_start_at timestamptz,
@@ -264,7 +264,7 @@ declare
 	v_subtotal numeric(12, 2) := 0;
 	v_discount_amount numeric(12, 2) := 0;
 	v_total_price numeric(12, 2) := 0;
-	v_elem jsonb;
+	v_elem record;
 	v_type text;
 	v_id uuid;
 	v_qty integer;
@@ -274,12 +274,17 @@ declare
 	v_line_total numeric(12, 2);
 	v_line_items jsonb := '[]'::jsonb;
 	v_shortages jsonb := '[]'::jsonb;
+	v_inventory_demand jsonb := '[]'::jsonb;
+	v_standalone_map jsonb := '{}'::jsonb;
+	v_package_map jsonb := '{}'::jsonb;
 	v_requested_map jsonb := '{}'::jsonb;
 	v_pkg_item record;
 	v_avail record;
 	v_prev_qty integer;
 	v_req_key text;
 	v_req_qty integer;
+	v_from_pkg_qty integer;
+	v_standalone_qty integer;
 begin
 	if p_start_at is null or p_end_at is null or p_end_at <= p_start_at then
 		raise exception 'Invalid date range: end_at must be after start_at';
@@ -308,12 +313,19 @@ begin
 		end if;
 	end if;
 
-	-- Evaluate requested line items and accumulate underlying inventory demand
-	for v_elem in select * from jsonb_array_elements(p_items)
+	-- Merge duplicate (type, id) entries before pricing & allocation
+	for v_elem in
+		select
+			lower(coalesce(e ->> 'type', '')) as item_type,
+			nullif(e ->> 'id', '')::uuid as item_id,
+			sum(coalesce((e ->> 'qty')::integer, 0))::integer as qty
+		from jsonb_array_elements(p_items) as e
+		group by 1, 2
+		order by 1 desc, 2
 	loop
-		v_type := lower(coalesce(v_elem ->> 'type', ''));
-		v_id := nullif(v_elem ->> 'id', '')::uuid;
-		v_qty := coalesce((v_elem ->> 'qty')::integer, 0);
+		v_type := v_elem.item_type;
+		v_id := v_elem.item_id;
+		v_qty := v_elem.qty;
 
 		if v_id is null or v_qty <= 0 then
 			raise exception 'Each line item requires a valid id and qty > 0';
@@ -344,6 +356,9 @@ begin
 			);
 
 			v_req_key := v_item.id::text;
+			v_prev_qty := coalesce((v_standalone_map ->> v_req_key)::integer, 0);
+			v_standalone_map := jsonb_set(v_standalone_map, array[v_req_key], to_jsonb(v_prev_qty + v_qty));
+
 			v_prev_qty := coalesce((v_requested_map ->> v_req_key)::integer, 0);
 			v_requested_map := jsonb_set(v_requested_map, array[v_req_key], to_jsonb(v_prev_qty + v_qty));
 
@@ -357,7 +372,7 @@ begin
 				raise exception 'Package % not found or inactive', v_id;
 			end if;
 
-			-- Compute effective daily package rate: fixed_price override OR discounted sum of component items
+			-- Effective daily package rate: fixed_price override OR discounted sum of component items
 			if v_pkg.fixed_price is not null then
 				v_pkg_unit_price := round(v_pkg.fixed_price, 2);
 			else
@@ -392,6 +407,13 @@ begin
 				where pi.package_id = v_pkg.id
 			loop
 				v_req_key := v_pkg_item.inventory_item_id::text;
+				v_prev_qty := coalesce((v_package_map ->> v_req_key)::integer, 0);
+				v_package_map := jsonb_set(
+					v_package_map,
+					array[v_req_key],
+					to_jsonb(v_prev_qty + (v_pkg_item.qty * v_qty))
+				);
+
 				v_prev_qty := coalesce((v_requested_map ->> v_req_key)::integer, 0);
 				v_requested_map := jsonb_set(
 					v_requested_map,
@@ -405,31 +427,55 @@ begin
 		end if;
 	end loop;
 
-	-- Check live availability across expanded inventory requirements
+	-- Check live availability across combined package + standalone inventory requirements
 	for v_req_key, v_req_qty in
 		select key, value::integer
 		from jsonb_each_text(v_requested_map)
+		order by key
 	loop
+		v_from_pkg_qty := coalesce((v_package_map ->> v_req_key)::integer, 0);
+		v_standalone_qty := coalesce((v_standalone_map ->> v_req_key)::integer, 0);
+
 		select *
 		into v_avail
 		from public.get_availability(p_start_at, p_end_at)
 		where inventory_item_id = v_req_key::uuid;
 
 		if not found then
+			v_inventory_demand := v_inventory_demand || jsonb_build_object(
+				'inventory_item_id', v_req_key,
+				'name', 'Unavailable item',
+				'from_packages_qty', v_from_pkg_qty,
+				'standalone_qty', v_standalone_qty,
+				'total_requested_qty', v_req_qty,
+				'available_qty', 0
+			);
 			v_shortages := v_shortages || jsonb_build_object(
 				'inventory_item_id', v_req_key,
 				'name', 'Unavailable item',
 				'requested_qty', v_req_qty,
 				'available_qty', 0
 			);
-		elsif v_req_qty > v_avail.available_qty then
-			v_shortages := v_shortages || jsonb_build_object(
+		else
+			v_inventory_demand := v_inventory_demand || jsonb_build_object(
 				'inventory_item_id', v_avail.inventory_item_id,
 				'sku', v_avail.sku,
 				'name', v_avail.name,
-				'requested_qty', v_req_qty,
+				'from_packages_qty', v_from_pkg_qty,
+				'standalone_qty', v_standalone_qty,
+				'total_requested_qty', v_req_qty,
 				'available_qty', v_avail.available_qty
 			);
+
+			if v_req_qty > v_avail.available_qty then
+				v_shortages := v_shortages || jsonb_build_object(
+					'inventory_item_id', v_avail.inventory_item_id,
+					'sku', v_avail.sku,
+					'name', v_avail.name,
+					'requested_qty', v_req_qty,
+					'available_qty', v_avail.available_qty
+				);
+			end if;
 		end if;
 	end loop;
 
@@ -446,6 +492,7 @@ begin
 		'discount_amount', v_discount_amount,
 		'total_price', v_total_price,
 		'line_items', v_line_items,
+		'inventory_demand', v_inventory_demand,
 		'availability_ok', jsonb_array_length(v_shortages) = 0,
 		'shortages', v_shortages
 	);
@@ -554,8 +601,19 @@ end;
 $$;
 
 -- ---------------------------------------------------------------------------
--- 5. Row-Level Security (RLS)
+-- 5. Schema/Table Privileges & Row-Level Security (RLS)
 -- ---------------------------------------------------------------------------
+grant usage on schema public to anon, authenticated;
+
+grant select on table public.pricing_tiers to anon, authenticated;
+grant select on table public.inventory_items to anon, authenticated;
+grant select on table public.packages to anon, authenticated;
+grant select on table public.package_items to anon, authenticated;
+
+grant select on table public.profiles to authenticated;
+grant select, insert on table public.bookings to authenticated;
+grant select, insert on table public.booking_items to authenticated;
+
 alter table public.pricing_tiers enable row level security;
 alter table public.profiles enable row level security;
 alter table public.inventory_items enable row level security;
@@ -578,7 +636,7 @@ create policy "pricing_tiers_manage_staff"
 	using (public.is_staff_or_admin())
 	with check (public.is_staff_or_admin());
 
--- profiles: users read/update own basic profile; staff/admin manage all
+-- profiles: users read own profile; staff/admin manage all
 drop policy if exists "profiles_select_own_or_staff" on public.profiles;
 create policy "profiles_select_own_or_staff"
 	on public.profiles for select
@@ -620,12 +678,20 @@ create policy "packages_manage_staff"
 	using (public.is_staff_or_admin())
 	with check (public.is_staff_or_admin());
 
--- package_items: public read, staff/admin manage
+-- package_items: public read for active packages only, staff/admin manage all
 drop policy if exists "package_items_select_public" on public.package_items;
 create policy "package_items_select_public"
 	on public.package_items for select
 	to anon, authenticated
-	using (true);
+	using (
+		exists (
+			select 1
+			from public.packages p
+			where p.id = package_items.package_id
+				and p.active = true
+		)
+		or public.is_staff_or_admin()
+	);
 
 drop policy if exists "package_items_manage_staff" on public.package_items;
 create policy "package_items_manage_staff"
