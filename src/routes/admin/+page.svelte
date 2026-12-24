@@ -698,6 +698,7 @@
 		</div>
 
 		<div class="actions">
+			<a class="btn btn-secondary btn-link" href="/admin/calendar">Calendar</a>
 			<a class="btn btn-secondary btn-link" href="/">← Back to Booking</a>
 			{#if sessionUser}
 				<span class="role-badge">{profile?.role ?? 'customer'}</span>
