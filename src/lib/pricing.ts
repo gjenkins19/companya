@@ -45,7 +45,7 @@ export function computePackageUnitPrice(
 	pkg: PackageRecord,
 	itemsById: Map<string, InventoryItem>
 ): { unitPrice: number; mode: 'fixed_price' | 'discounted_sum' } {
-	if (pkg.fixed_price !== null && pkg.fixed_price !== undefined) {
+	if (pkg.fixed_price !== null && pkg.fixed_price !== undefined && Number(pkg.fixed_price) > 0) {
 		return {
 			unitPrice: roundCurrency(Number(pkg.fixed_price)),
 			mode: 'fixed_price'
@@ -207,6 +207,7 @@ export function buildLocalPreviewQuote(params: {
 		totalPrice
 	};
 }
+
 
 export function getRentableQty(item: Pick<InventoryItem, 'total_qty' | 'broken_qty'>): number {
 	const total = Math.max(0, Math.floor(Number(item.total_qty ?? 0)));

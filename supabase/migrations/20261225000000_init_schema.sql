@@ -460,7 +460,7 @@ begin
 			end if;
 
 			-- Effective daily package rate: fixed_price override OR discounted sum of component items
-			if v_pkg.fixed_price is not null then
+			if v_pkg.fixed_price is not null and v_pkg.fixed_price > 0 then
 				v_pkg_unit_price := round(v_pkg.fixed_price, 2);
 			else
 				select round(
@@ -484,7 +484,7 @@ begin
 				'qty', v_qty,
 				'days', v_days,
 				'unit_price', v_pkg_unit_price,
-				'pricing_mode', case when v_pkg.fixed_price is not null then 'fixed_price' else 'discounted_sum' end,
+				'pricing_mode', case when v_pkg.fixed_price is not null and v_pkg.fixed_price > 0 then 'fixed_price' else 'discounted_sum' end,
 				'line_total', v_line_total
 			);
 

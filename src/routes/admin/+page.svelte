@@ -103,6 +103,22 @@
 		() => new Map(profiles.map((p) => [p.id, p]))
 	);
 
+	let pkgContentsSum = $derived.by(() =>
+		pkgContents.reduce((sum, ref) => {
+			const item = itemsById.get(ref.inventory_item_id);
+			return sum + (item ? Number(item.unit_price) * ref.qty : 0);
+		}, 0)
+	);
+
+	let pkgPreviewRate = $derived.by(() => {
+		const trimmedFixed = String(pkgFixedPrice ?? '').trim();
+		if (pkgPricingMode === 'fixed' && trimmedFixed !== '' && Number(trimmedFixed) > 0) {
+			return Number(trimmedFixed);
+		}
+		const disc = Math.min(100, Math.max(0, Number(String(pkgDiscountPct ?? '').trim() || 0)));
+		return Math.round(pkgContentsSum * (1 - disc / 100) * 100) / 100;
+	});
+
 	function clearAlerts() {
 		feedbackMessage = '';
 		errorMessage = '';
@@ -529,7 +545,7 @@
 		pkgSku = pkg.sku ?? '';
 		pkgName = pkg.name;
 		pkgDescription = pkg.description ?? '';
-		if (pkg.fixed_price !== null && pkg.fixed_price !== undefined) {
+		if (pkg.fixed_price !== null && pkg.fixed_price !== undefined && Number(pkg.fixed_price) > 0) {
 			pkgPricingMode = 'fixed';
 			pkgFixedPrice = String(pkg.fixed_price);
 			pkgDiscountPct = '0';
@@ -587,16 +603,21 @@
 				throw new Error('Info / Data Sheet URL must start with http:// or https://');
 			}
 
+			const trimmedFixed = String(pkgFixedPrice ?? '').trim();
+			const parsedFixed = trimmedFixed !== '' && Number(trimmedFixed) > 0
+				? Math.round(Number(trimmedFixed) * 100) / 100
+				: null;
+			const trimmedDiscount = String(pkgDiscountPct ?? '').trim();
+			const parsedDiscount = trimmedDiscount !== ''
+				? Math.min(100, Math.max(0, Number(trimmedDiscount)))
+				: 0;
+
 			const payload = {
 				sku: pkgSku.trim() || null,
 				name: pkgName.trim(),
 				description: pkgDescription.trim() || null,
-				fixed_price:
-					pkgPricingMode === 'fixed' ? Math.max(0, Number(pkgFixedPrice || 0)) : null,
-				discount_pct:
-					pkgPricingMode === 'discount'
-						? Math.min(100, Math.max(0, Number(pkgDiscountPct || 0)))
-						: 0,
+				fixed_price: pkgPricingMode === 'fixed' ? parsedFixed : null,
+				discount_pct: pkgPricingMode === 'discount' ? parsedDiscount : 0,
 				image_url: cleanPkgImage,
 				info_url: cleanPkgInfo,
 				active: pkgActive
@@ -1161,13 +1182,29 @@
 							</div>
 							{#if pkgPricingMode === 'fixed'}
 								<div class="field">
-									<label for="pkg-fixed">Fixed Price ($/day)</label>
-									<input id="pkg-fixed" type="number" step="0.01" min="0" required bind:value={pkgFixedPrice} />
+									<label for="pkg-fixed">Fixed Price ($/day — blank uses sum)</label>
+									<input
+										id="pkg-fixed"
+										type="number"
+										step="0.01"
+										min="0"
+										placeholder="Auto (sum of items)"
+										value={pkgFixedPrice}
+										oninput={(e) => { pkgFixedPrice = (e.currentTarget as HTMLInputElement).value; }}
+									/>
 								</div>
 							{:else}
 								<div class="field">
 									<label for="pkg-discount">Bundle Discount (%)</label>
-									<input id="pkg-discount" type="number" step="0.01" min="0" max="100" required bind:value={pkgDiscountPct} />
+									<input
+										id="pkg-discount"
+										type="number"
+										step="0.01"
+										min="0"
+										max="100"
+										value={pkgDiscountPct}
+										oninput={(e) => { pkgDiscountPct = (e.currentTarget as HTMLInputElement).value; }}
+									/>
 								</div>
 							{/if}
 						</div>
@@ -1204,6 +1241,13 @@
 										</li>
 									{/each}
 								</ul>
+							{/if}
+
+							{#if pkgContents.length > 0}
+								<p class="muted small" style="margin: 0.25rem 0 0.5rem;">
+									Items sum: <strong>{formatCurrency(pkgContentsSum)}/day</strong> ·
+									Effective rate: <strong>{formatCurrency(pkgPreviewRate)}/day</strong>
+								</p>
 							{/if}
 
 							<div class="add-component">
