@@ -2,7 +2,7 @@
 	import { onMount } from 'svelte';
 	import type { SupabaseClient, User } from '@supabase/supabase-js';
 	import { getSupabaseBrowserClient } from '$lib/supabase';
-	import { computePackageUnitPrice, formatCurrency } from '$lib/pricing';
+	import { computePackageUnitPrice, formatCurrency, getRentableQty } from '$lib/pricing';
 	import type {
 		BookingStatus,
 		BookingSummary,
@@ -52,6 +52,8 @@
 	let itemDescription = $state('');
 	let itemUnitPrice = $state('0');
 	let itemTotalQty = $state('1');
+	let itemBrokenQty = $state('0');
+	let itemIssueDescription = $state('');
 	let itemActive = $state(true);
 
 	// Package form
@@ -77,6 +79,8 @@
 
 	const BOOKING_STATUSES: BookingStatus[] = ['pending', 'confirmed', 'cancelled', 'completed'];
 	const USER_ROLES: UserRole[] = ['customer', 'staff', 'admin'];
+
+	let itemIsBroken = $derived.by(() => Number(itemBrokenQty || 0) > 0);
 
 	let isStaffOrAdmin = $derived.by(
 		() => profile?.role === 'admin' || profile?.role === 'staff'
@@ -174,7 +178,7 @@
 			const [itemsRes, pkgRes, tiersRes, bookingsRes, profilesRes] = await Promise.all([
 				supabase
 					.from('inventory_items')
-					.select('id, sku, name, description, total_qty, unit_price, active')
+					.select('id, sku, name, description, total_qty, broken_qty, issue_description, unit_price, active')
 					.order('name'),
 				supabase
 					.from('packages')
@@ -269,6 +273,8 @@
 		itemDescription = '';
 		itemUnitPrice = '0';
 		itemTotalQty = '1';
+		itemBrokenQty = '0';
+		itemIssueDescription = '';
 		itemActive = true;
 	}
 
@@ -279,8 +285,21 @@
 		itemDescription = item.description ?? '';
 		itemUnitPrice = String(item.unit_price);
 		itemTotalQty = String(item.total_qty);
+		itemBrokenQty = String(item.broken_qty ?? 0);
+		itemIssueDescription = item.issue_description ?? '';
 		itemActive = item.active;
 		clearAlerts();
+	}
+
+	function handleMarkBrokenToggle(checked: boolean) {
+		if (checked) {
+			const maxQty = Math.max(0, Math.floor(Number(itemTotalQty || 0)));
+			if (Number(itemBrokenQty || 0) === 0 && maxQty > 0) {
+				itemBrokenQty = '1';
+			}
+		} else {
+			itemBrokenQty = '0';
+		}
 	}
 
 	async function saveItem(event: SubmitEvent) {
@@ -288,12 +307,20 @@
 		if (!supabase) return;
 		busy = true;
 		try {
+			const parsedTotalQty = Math.max(0, Math.floor(Number(itemTotalQty)));
+			const parsedBrokenQty = Math.max(0, Math.floor(Number(itemBrokenQty || 0)));
+			if (parsedBrokenQty > parsedTotalQty) {
+				throw new Error('Broken qty cannot exceed Total Qty.');
+			}
+
 			const payload = {
 				sku: itemSku.trim(),
 				name: itemName.trim(),
 				description: itemDescription.trim() || null,
 				unit_price: Math.max(0, Number(itemUnitPrice)),
-				total_qty: Math.max(0, Math.floor(Number(itemTotalQty))),
+				total_qty: parsedTotalQty,
+				broken_qty: parsedBrokenQty,
+				issue_description: itemIssueDescription.trim() || null,
 				active: itemActive
 			};
 
@@ -803,6 +830,37 @@
 								<input id="item-qty" type="number" step="1" min="0" required bind:value={itemTotalQty} />
 							</div>
 						</div>
+						<div class="sub-box stack-sm">
+							<h3>Broken / Issue Tracking</h3>
+							<label class="checkbox-label">
+								<input
+									type="checkbox"
+									checked={itemIsBroken}
+									onchange={(e) => handleMarkBrokenToggle((e.currentTarget as HTMLInputElement).checked)}
+								/>
+								Mark broken / out of service
+							</label>
+							<div class="field">
+								<label for="item-broken-qty">Broken Qty (0–{Math.max(0, Math.floor(Number(itemTotalQty || 0)))})</label>
+								<input
+									id="item-broken-qty"
+									type="number"
+									step="1"
+									min="0"
+									max={Math.max(0, Math.floor(Number(itemTotalQty || 0)))}
+									bind:value={itemBrokenQty}
+								/>
+							</div>
+							<div class="field">
+								<label for="item-issue-desc">Problem / Issue Description</label>
+								<textarea
+									id="item-issue-desc"
+									rows="2"
+									placeholder="Describe the damage, missing parts, or repair needed…"
+									bind:value={itemIssueDescription}
+								></textarea>
+							</div>
+						</div>
 						<label class="checkbox-label">
 							<input type="checkbox" bind:checked={itemActive} />
 							Active (visible for customer booking)
@@ -841,13 +899,35 @@
 											{#if item.description}
 												<small class="cell-sub">{item.description}</small>
 											{/if}
+											{#if item.broken_qty > 0 || item.issue_description}
+												<small class="cell-issue">
+													<strong>Issue:</strong>
+													{item.issue_description ?? 'No problem description provided.'}
+												</small>
+											{/if}
 										</td>
 										<td class="num">{formatCurrency(Number(item.unit_price))}</td>
-										<td class="num">{item.total_qty}</td>
+										<td class="num">
+											{item.total_qty}
+											{#if item.broken_qty > 0}
+												<small class="cell-sub">{getRentableQty(item)} rentable</small>
+											{/if}
+										</td>
 										<td>
-											<span class="pill" class:pill-active={item.active} class:pill-inactive={!item.active}>
-												{item.active ? 'Active' : 'Inactive'}
-											</span>
+											<div class="badge-stack">
+												<span class="pill" class:pill-active={item.active} class:pill-inactive={!item.active}>
+													{item.active ? 'Active' : 'Inactive'}
+												</span>
+												{#if item.broken_qty > 0 || item.issue_description}
+													<span class="pill" class:pill-broken={item.broken_qty > 0} class:pill-warning={item.broken_qty === 0}>
+														{#if item.broken_qty > 0}
+															Broken ({item.broken_qty})
+														{:else}
+															Issue Logged
+														{/if}
+													</span>
+												{/if}
+											</div>
 										</td>
 										<td class="actions-cell">
 											<button class="link-btn" onclick={() => editItem(item)}>Edit</button>
@@ -1490,6 +1570,39 @@
 	.pill-active {
 		background: var(--success-soft);
 		color: var(--success);
+	}
+
+	.stack-sm {
+		display: flex;
+		flex-direction: column;
+		gap: 0.55rem;
+	}
+
+	.badge-stack {
+		display: flex;
+		flex-direction: column;
+		align-items: flex-start;
+		gap: 0.25rem;
+	}
+
+	.cell-issue {
+		display: block;
+		font-size: 0.76rem;
+		color: var(--danger);
+		background: var(--danger-soft);
+		padding: 0.2rem 0.45rem;
+		border-radius: 6px;
+		margin-top: 0.25rem;
+	}
+
+	.pill-broken {
+		background: var(--danger-soft);
+		color: var(--danger);
+	}
+
+	.pill-warning {
+		background: var(--warning-soft);
+		color: var(--warning);
 	}
 
 	.pill-inactive {
