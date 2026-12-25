@@ -52,6 +52,19 @@ create table if not exists public.inventory_items (
 	created_at timestamptz not null default now()
 );
 
+create table if not exists public.inventory_units (
+	id uuid primary key default gen_random_uuid(),
+	inventory_item_id uuid not null references public.inventory_items (id) on delete cascade,
+	asset_tag text not null unique,
+	serial_number text,
+	qr_code text not null unique,
+	status text not null default 'available' check (status in ('available', 'broken', 'maintenance', 'retired')),
+	issue_description text,
+	notes text,
+	created_at timestamptz not null default now(),
+	updated_at timestamptz not null default now()
+);
+
 create table if not exists public.packages (
 	id uuid primary key default gen_random_uuid(),
 	name text not null unique,
@@ -106,6 +119,7 @@ create index if not exists idx_bookings_range_status
 create index if not exists idx_bookings_user_id on public.bookings (user_id);
 create index if not exists idx_booking_items_booking_id on public.booking_items (booking_id);
 create index if not exists idx_package_items_inventory_item_id on public.package_items (inventory_item_id);
+create index if not exists idx_inventory_units_item_status on public.inventory_units (inventory_item_id, status);
 
 -- ---------------------------------------------------------------------------
 -- 3. Auth Helper Functions & Triggers
@@ -173,6 +187,57 @@ drop trigger if exists trg_profiles_updated_at on public.profiles;
 create trigger trg_profiles_updated_at
 	before update on public.profiles
 	for each row execute function public.touch_updated_at();
+
+drop trigger if exists trg_inventory_units_updated_at on public.inventory_units;
+create trigger trg_inventory_units_updated_at
+	before update on public.inventory_units
+	for each row execute function public.touch_updated_at();
+
+create or replace function public.sync_inventory_item_counts()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+	v_item_id uuid;
+	v_total integer;
+	v_broken integer;
+begin
+	for v_item_id in
+		select distinct x.id
+		from (
+			select case when tg_op in ('INSERT', 'UPDATE') then new.inventory_item_id else null end as id
+			union all
+			select case when tg_op in ('UPDATE', 'DELETE') then old.inventory_item_id else null end as id
+		) x
+		where x.id is not null
+	loop
+		-- Only recalculate if the parent SKU still exists (guards cascade deletes)
+		if exists (select 1 from public.inventory_items where id = v_item_id) then
+			select
+				count(*) filter (where status <> 'retired')::integer,
+				count(*) filter (where status in ('broken', 'maintenance'))::integer
+			into v_total, v_broken
+			from public.inventory_units
+			where inventory_item_id = v_item_id;
+
+			update public.inventory_items
+			set
+				total_qty = coalesce(v_total, 0),
+				broken_qty = coalesce(v_broken, 0)
+			where id = v_item_id;
+		end if;
+	end loop;
+
+	return coalesce(new, old);
+end;
+$$;
+
+drop trigger if exists trg_sync_inventory_item_counts on public.inventory_units;
+create trigger trg_sync_inventory_item_counts
+	after insert or update of inventory_item_id, status or delete on public.inventory_units
+	for each row execute function public.sync_inventory_item_counts();
 
 -- ---------------------------------------------------------------------------
 -- 4. Availability, Quote & Atomic Booking RPCs
@@ -615,6 +680,7 @@ grant select on table public.package_items to anon, authenticated;
 
 grant insert, update, delete on table public.pricing_tiers to authenticated;
 grant insert, update, delete on table public.inventory_items to authenticated;
+grant select, insert, update, delete on table public.inventory_units to authenticated;
 grant insert, update, delete on table public.packages to authenticated;
 grant insert, update, delete on table public.package_items to authenticated;
 
@@ -625,6 +691,7 @@ grant select, insert on table public.booking_items to authenticated;
 alter table public.pricing_tiers enable row level security;
 alter table public.profiles enable row level security;
 alter table public.inventory_items enable row level security;
+alter table public.inventory_units enable row level security;
 alter table public.packages enable row level security;
 alter table public.package_items enable row level security;
 alter table public.bookings enable row level security;
@@ -668,6 +735,14 @@ create policy "inventory_items_select_public"
 drop policy if exists "inventory_items_manage_staff" on public.inventory_items;
 create policy "inventory_items_manage_staff"
 	on public.inventory_items for all
+	to authenticated
+	using (public.is_staff_or_admin())
+	with check (public.is_staff_or_admin());
+
+-- inventory_units: internal asset tags, QR records, and issue notes are staff/admin only
+drop policy if exists "inventory_units_manage_staff" on public.inventory_units;
+create policy "inventory_units_manage_staff"
+	on public.inventory_units for all
 	to authenticated
 	using (public.is_staff_or_admin())
 	with check (public.is_staff_or_admin());
