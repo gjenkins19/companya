@@ -725,6 +725,7 @@
 		</div>
 
 		<div class="actions">
+			<a class="btn btn-secondary btn-link" href="/admin/units">Units / QR</a>
 			<a class="btn btn-secondary btn-link" href="/admin/calendar">Calendar</a>
 			<a class="btn btn-secondary btn-link" href="/">← Back to Booking</a>
 			{#if sessionUser}
@@ -930,6 +931,7 @@
 											</div>
 										</td>
 										<td class="actions-cell">
+											<a class="link-btn" href="/admin/units?item={item.id}">Units / QR</a>
 											<button class="link-btn" onclick={() => editItem(item)}>Edit</button>
 											<button class="link-btn" onclick={() => toggleItemActive(item)} disabled={busy}>
 												{item.active ? 'Disable' : 'Enable'}
