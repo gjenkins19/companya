@@ -3,6 +3,7 @@
 	import type { SupabaseClient, User } from '@supabase/supabase-js';
 	import { getSupabaseBrowserClient } from '$lib/supabase';
 	import { computePackageUnitPrice, formatCurrency, getRentableQty } from '$lib/pricing';
+	import { sanitizeHttpUrl } from '$lib/url';
 	import type {
 		BookingStatus,
 		BookingSummary,
@@ -35,6 +36,7 @@
 	let activeTab = $state<AdminTab>('inventory');
 	let loadingData = $state(false);
 	let busy = $state(false);
+	let uploadingField = $state<string | null>(null);
 	let feedbackMessage = $state('');
 	let errorMessage = $state('');
 
@@ -54,6 +56,8 @@
 	let itemTotalQty = $state('1');
 	let itemBrokenQty = $state('0');
 	let itemIssueDescription = $state('');
+	let itemImageUrl = $state('');
+	let itemInfoUrl = $state('');
 	let itemActive = $state(true);
 
 	// Package form
@@ -63,6 +67,8 @@
 	let pkgPricingMode = $state<'discount' | 'fixed'>('discount');
 	let pkgFixedPrice = $state('');
 	let pkgDiscountPct = $state('10');
+	let pkgImageUrl = $state('');
+	let pkgInfoUrl = $state('');
 	let pkgActive = $state(true);
 	let pkgContents = $state<Array<{ inventory_item_id: string; qty: number }>>([]);
 	let addComponentItemId = $state('');
@@ -107,6 +113,60 @@
 	function setError(err: unknown, fallback: string) {
 		feedbackMessage = '';
 		errorMessage = err instanceof Error ? err.message : fallback;
+	}
+
+
+	type MediaFolder = 'items/images' | 'items/docs' | 'packages/images' | 'packages/docs';
+	type MediaTarget = 'itemImage' | 'itemInfo' | 'pkgImage' | 'pkgInfo';
+
+	async function uploadCatalogFile(
+		event: Event,
+		folder: MediaFolder,
+		target: MediaTarget
+	) {
+		const input = event.currentTarget as HTMLInputElement;
+		const file = input.files?.[0];
+		if (!file || !supabase) return;
+
+		uploadingField = target;
+		clearAlerts();
+		try {
+			const cleanName = file.name
+				.toLowerCase()
+				.replace(/[^a-z0-9._-]+/g, '-')
+				.replace(/-+/g, '-')
+				.replace(/^-|-$/g, '') || 'file';
+			const prefix =
+				typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+					? crypto.randomUUID()
+					: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+			const storagePath = `${folder}/${prefix}-${cleanName}`;
+
+			const { error } = await supabase.storage
+				.from('catalog-media')
+				.upload(storagePath, file, { cacheControl: '3600', upsert: false });
+			if (error) throw error;
+
+			const { data } = supabase.storage
+				.from('catalog-media')
+				.getPublicUrl(storagePath);
+
+			if (!data?.publicUrl) {
+				throw new Error('Could not generate public URL for uploaded file.');
+			}
+
+			if (target === 'itemImage') itemImageUrl = data.publicUrl;
+			else if (target === 'itemInfo') itemInfoUrl = data.publicUrl;
+			else if (target === 'pkgImage') pkgImageUrl = data.publicUrl;
+			else if (target === 'pkgInfo') pkgInfoUrl = data.publicUrl;
+
+			setSuccess(`Uploaded "${file.name}". Save the form to apply it.`);
+		} catch (err) {
+			setError(err, 'File upload failed.');
+		} finally {
+			uploadingField = null;
+			input.value = '';
+		}
 	}
 
 	function formatDateRange(start: string, end: string): string {
@@ -178,12 +238,12 @@
 			const [itemsRes, pkgRes, tiersRes, bookingsRes, profilesRes] = await Promise.all([
 				supabase
 					.from('inventory_items')
-					.select('id, sku, name, description, total_qty, broken_qty, issue_description, unit_price, active')
+					.select('id, sku, name, description, total_qty, broken_qty, issue_description, unit_price, image_url, info_url, active')
 					.order('name'),
 				supabase
 					.from('packages')
 					.select(
-						'id, name, description, fixed_price, discount_pct, active, package_items(inventory_item_id, qty, inventory_item:inventory_items(id, sku, name, unit_price, total_qty))'
+						'id, name, description, fixed_price, discount_pct, image_url, info_url, active, package_items(inventory_item_id, qty, inventory_item:inventory_items(id, sku, name, unit_price, total_qty))'
 					)
 					.order('name'),
 				supabase
@@ -275,6 +335,8 @@
 		itemTotalQty = '1';
 		itemBrokenQty = '0';
 		itemIssueDescription = '';
+		itemImageUrl = '';
+		itemInfoUrl = '';
 		itemActive = true;
 	}
 
@@ -287,6 +349,8 @@
 		itemTotalQty = String(item.total_qty);
 		itemBrokenQty = String(item.broken_qty ?? 0);
 		itemIssueDescription = item.issue_description ?? '';
+		itemImageUrl = item.image_url ?? '';
+		itemInfoUrl = item.info_url ?? '';
 		itemActive = item.active;
 		clearAlerts();
 	}
@@ -313,6 +377,15 @@
 				throw new Error('Broken qty cannot exceed Total Qty.');
 			}
 
+			const cleanItemImage = itemImageUrl.trim() ? sanitizeHttpUrl(itemImageUrl) : null;
+			const cleanItemInfo = itemInfoUrl.trim() ? sanitizeHttpUrl(itemInfoUrl) : null;
+			if (itemImageUrl.trim() && !cleanItemImage) {
+				throw new Error('Image URL must start with http:// or https://');
+			}
+			if (itemInfoUrl.trim() && !cleanItemInfo) {
+				throw new Error('Info / Data Sheet URL must start with http:// or https://');
+			}
+
 			const payload = {
 				sku: itemSku.trim(),
 				name: itemName.trim(),
@@ -321,6 +394,8 @@
 				total_qty: parsedTotalQty,
 				broken_qty: parsedBrokenQty,
 				issue_description: itemIssueDescription.trim() || null,
+				image_url: cleanItemImage,
+				info_url: cleanItemInfo,
 				active: itemActive
 			};
 
@@ -395,6 +470,8 @@
 		pkgPricingMode = 'discount';
 		pkgFixedPrice = '';
 		pkgDiscountPct = '10';
+		pkgImageUrl = '';
+		pkgInfoUrl = '';
 		pkgActive = true;
 		pkgContents = [];
 		addComponentQty = '1';
@@ -413,6 +490,8 @@
 			pkgFixedPrice = '';
 			pkgDiscountPct = String(pkg.discount_pct ?? 0);
 		}
+		pkgImageUrl = pkg.image_url ?? '';
+		pkgInfoUrl = pkg.info_url ?? '';
 		pkgActive = pkg.active;
 		pkgContents = (pkg.package_items ?? []).map((ref) => ({
 			inventory_item_id: ref.inventory_item_id,
@@ -451,6 +530,15 @@
 		if (!supabase) return;
 		busy = true;
 		try {
+			const cleanPkgImage = pkgImageUrl.trim() ? sanitizeHttpUrl(pkgImageUrl) : null;
+			const cleanPkgInfo = pkgInfoUrl.trim() ? sanitizeHttpUrl(pkgInfoUrl) : null;
+			if (pkgImageUrl.trim() && !cleanPkgImage) {
+				throw new Error('Image URL must start with http:// or https://');
+			}
+			if (pkgInfoUrl.trim() && !cleanPkgInfo) {
+				throw new Error('Info / Data Sheet URL must start with http:// or https://');
+			}
+
 			const payload = {
 				name: pkgName.trim(),
 				description: pkgDescription.trim() || null,
@@ -460,6 +548,8 @@
 					pkgPricingMode === 'discount'
 						? Math.min(100, Math.max(0, Number(pkgDiscountPct || 0)))
 						: 0,
+				image_url: cleanPkgImage,
+				info_url: cleanPkgInfo,
 				active: pkgActive
 			};
 
@@ -862,6 +952,32 @@
 								></textarea>
 							</div>
 						</div>
+						<div class="field">
+							<label for="item-image-url">Image URL (optional)</label>
+							<div class="url-input-row">
+								<input id="item-image-url" type="url" placeholder="https://example.com/photo.jpg" bind:value={itemImageUrl} />
+								<label class="btn btn-secondary btn-sm upload-btn" class:disabled={uploadingField !== null}>
+									{uploadingField === 'itemImage' ? 'Uploading…' : 'Upload'}
+									<input type="file" accept="image/*" hidden disabled={uploadingField !== null} onchange={(e) => uploadCatalogFile(e, 'items/images', 'itemImage')} />
+								</label>
+								{#if itemImageUrl}
+									<button type="button" class="btn btn-secondary btn-sm" onclick={() => (itemImageUrl = '')}>Clear</button>
+								{/if}
+							</div>
+						</div>
+						<div class="field">
+							<label for="item-info-url">Info / Data Sheet URL (optional)</label>
+							<div class="url-input-row">
+								<input id="item-info-url" type="url" placeholder="https://example.com/spec-sheet.pdf" bind:value={itemInfoUrl} />
+								<label class="btn btn-secondary btn-sm upload-btn" class:disabled={uploadingField !== null}>
+									{uploadingField === 'itemInfo' ? 'Uploading…' : 'Upload'}
+									<input type="file" accept="application/pdf,.pdf,image/*" hidden disabled={uploadingField !== null} onchange={(e) => uploadCatalogFile(e, 'items/docs', 'itemInfo')} />
+								</label>
+								{#if itemInfoUrl}
+									<button type="button" class="btn btn-secondary btn-sm" onclick={() => (itemInfoUrl = '')}>Clear</button>
+								{/if}
+							</div>
+						</div>
 						<label class="checkbox-label">
 							<input type="checkbox" bind:checked={itemActive} />
 							Active (visible for customer booking)
@@ -896,10 +1012,20 @@
 									<tr>
 										<td class="mono">{item.sku}</td>
 										<td>
-											<strong>{item.name}</strong>
-											{#if item.description}
-												<small class="cell-sub">{item.description}</small>
-											{/if}
+											<div class="name-with-thumb">
+												{#if sanitizeHttpUrl(item.image_url)}
+													<img class="admin-thumb" src={sanitizeHttpUrl(item.image_url)} alt={item.name} loading="lazy" />
+												{/if}
+												<div>
+													<strong>{item.name}</strong>
+													{#if item.description}
+														<small class="cell-sub">{item.description}</small>
+													{/if}
+													{#if sanitizeHttpUrl(item.info_url)}
+														<a class="spec-link" href={sanitizeHttpUrl(item.info_url)} target="_blank" rel="noopener noreferrer">Spec Sheet ↗</a>
+													{/if}
+												</div>
+											</div>
 											{#if item.broken_qty > 0 || item.issue_description}
 												<small class="cell-issue">
 													<strong>Issue:</strong>
@@ -1028,6 +1154,32 @@
 							</div>
 						</div>
 
+						<div class="field">
+							<label for="pkg-image-url">Image URL (optional)</label>
+							<div class="url-input-row">
+								<input id="pkg-image-url" type="url" placeholder="https://example.com/bundle.jpg" bind:value={pkgImageUrl} />
+								<label class="btn btn-secondary btn-sm upload-btn" class:disabled={uploadingField !== null}>
+									{uploadingField === 'pkgImage' ? 'Uploading…' : 'Upload'}
+									<input type="file" accept="image/*" hidden disabled={uploadingField !== null} onchange={(e) => uploadCatalogFile(e, 'packages/images', 'pkgImage')} />
+								</label>
+								{#if pkgImageUrl}
+									<button type="button" class="btn btn-secondary btn-sm" onclick={() => (pkgImageUrl = '')}>Clear</button>
+								{/if}
+							</div>
+						</div>
+						<div class="field">
+							<label for="pkg-info-url">Info / Data Sheet URL (optional)</label>
+							<div class="url-input-row">
+								<input id="pkg-info-url" type="url" placeholder="https://example.com/bundle-sheet.pdf" bind:value={pkgInfoUrl} />
+								<label class="btn btn-secondary btn-sm upload-btn" class:disabled={uploadingField !== null}>
+									{uploadingField === 'pkgInfo' ? 'Uploading…' : 'Upload'}
+									<input type="file" accept="application/pdf,.pdf,image/*" hidden disabled={uploadingField !== null} onchange={(e) => uploadCatalogFile(e, 'packages/docs', 'pkgInfo')} />
+								</label>
+								{#if pkgInfoUrl}
+									<button type="button" class="btn btn-secondary btn-sm" onclick={() => (pkgInfoUrl = '')}>Clear</button>
+								{/if}
+							</div>
+						</div>
 						<label class="checkbox-label">
 							<input type="checkbox" bind:checked={pkgActive} />
 							Active (visible for customer booking)
@@ -1061,10 +1213,20 @@
 								{#each packages as pkg (pkg.id)}
 									<tr>
 										<td>
-											<strong>{pkg.name}</strong>
-											{#if pkg.description}
-												<small class="cell-sub">{pkg.description}</small>
-											{/if}
+											<div class="name-with-thumb">
+												{#if sanitizeHttpUrl(pkg.image_url)}
+													<img class="admin-thumb" src={sanitizeHttpUrl(pkg.image_url)} alt={pkg.name} loading="lazy" />
+												{/if}
+												<div>
+													<strong>{pkg.name}</strong>
+													{#if pkg.description}
+														<small class="cell-sub">{pkg.description}</small>
+													{/if}
+													{#if sanitizeHttpUrl(pkg.info_url)}
+														<a class="spec-link" href={sanitizeHttpUrl(pkg.info_url)} target="_blank" rel="noopener noreferrer">Spec Sheet ↗</a>
+													{/if}
+												</div>
+											</div>
 										</td>
 										<td>{getPackagePriceLabel(pkg)}</td>
 										<td class="cell-sub">{getPackageItemsSummary(pkg)}</td>
@@ -1713,5 +1875,61 @@
 		text-align: center;
 		color: var(--text-muted);
 		padding: 2rem;
+	}
+
+	.name-with-thumb {
+		display: flex;
+		align-items: flex-start;
+		gap: 0.6rem;
+	}
+
+	.admin-thumb {
+		width: 44px;
+		height: 44px;
+		object-fit: cover;
+		border-radius: 6px;
+		border: 1px solid var(--border);
+		flex-shrink: 0;
+		background: var(--surface-muted);
+	}
+
+	.spec-link {
+		display: inline-block;
+		margin-top: 0.2rem;
+		font-size: 0.74rem;
+		font-weight: 600;
+		color: var(--primary);
+		text-decoration: none;
+	}
+
+	.spec-link:hover {
+		text-decoration: underline;
+	}
+
+	.url-input-row {
+		display: flex;
+		align-items: center;
+		gap: 0.4rem;
+		flex-wrap: wrap;
+	}
+
+	.url-input-row input[type='url'] {
+		flex: 1 1 180px;
+		min-width: 0;
+	}
+
+	.upload-btn {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		cursor: pointer;
+		white-space: nowrap;
+		color: var(--text);
+		margin: 0;
+	}
+
+	.upload-btn.disabled {
+		opacity: 0.55;
+		pointer-events: none;
 	}
 </style>
