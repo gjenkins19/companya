@@ -44,7 +44,10 @@ create table if not exists public.inventory_items (
 	name text not null,
 	description text,
 	total_qty integer not null default 0 check (total_qty >= 0),
+	broken_qty integer not null default 0,
+	issue_description text,
 	unit_price numeric(10, 2) not null default 0 check (unit_price >= 0),
+	constraint inventory_items_broken_qty_check check (broken_qty >= 0 and broken_qty <= total_qty),
 	active boolean not null default true,
 	created_at timestamptz not null default now()
 );
@@ -233,7 +236,7 @@ as $$
 		i.name,
 		i.total_qty,
 		coalesce(cr.reserved_qty, 0)::integer as reserved_qty,
-		greatest(0, i.total_qty - coalesce(cr.reserved_qty, 0))::integer as available_qty
+		greatest(0, greatest(0, i.total_qty - i.broken_qty) - coalesce(cr.reserved_qty, 0))::integer as available_qty
 	from public.inventory_items i
 	left join combined_reserved cr on cr.inventory_item_id = i.id
 	where i.active = true

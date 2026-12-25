@@ -24,6 +24,8 @@ export interface InventoryItem {
 	name: string;
 	description: string | null;
 	total_qty: number;
+	broken_qty: number;
+	issue_description: string | null;
 	unit_price: number;
 	active: boolean;
 }

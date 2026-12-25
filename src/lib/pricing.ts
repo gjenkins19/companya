@@ -208,6 +208,12 @@ export function buildLocalPreviewQuote(params: {
 	};
 }
 
+export function getRentableQty(item: Pick<InventoryItem, 'total_qty' | 'broken_qty'>): number {
+	const total = Math.max(0, Math.floor(Number(item.total_qty ?? 0)));
+	const broken = Math.max(0, Math.floor(Number(item.broken_qty ?? 0)));
+	return Math.max(0, total - broken);
+}
+
 export function formatCurrency(amount: number): string {
 	return new Intl.NumberFormat('en-US', {
 		style: 'currency',
