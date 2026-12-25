@@ -703,7 +703,7 @@ grant insert, update, delete on table public.package_items to authenticated;
 
 grant select, update on table public.profiles to authenticated;
 grant select, insert, update on table public.bookings to authenticated;
-grant select, insert on table public.booking_items to authenticated;
+grant select, insert, update on table public.booking_items to authenticated;
 
 alter table public.pricing_tiers enable row level security;
 alter table public.profiles enable row level security;
@@ -850,3 +850,37 @@ grant execute on function public.is_staff_or_admin() to authenticated;
 grant execute on function public.get_availability(timestamptz, timestamptz) to anon, authenticated;
 grant execute on function public.compute_quote(timestamptz, timestamptz, jsonb, uuid) to anon, authenticated;
 grant execute on function public.create_booking_atomic(timestamptz, timestamptz, jsonb, text, uuid) to authenticated, service_role;
+
+-- ---------------------------------------------------------------------------
+-- 6. Storage Bucket & Policies (catalog-media)
+-- Folder convention:
+--   items/images/, items/docs/, packages/images/, packages/docs/
+-- ---------------------------------------------------------------------------
+insert into storage.buckets (id, name, public)
+values ('catalog-media', 'catalog-media', true)
+on conflict (id) do nothing;
+
+drop policy if exists "catalog_media_select_public" on storage.objects;
+create policy "catalog_media_select_public"
+	on storage.objects for select
+	to anon, authenticated
+	using (bucket_id = 'catalog-media');
+
+drop policy if exists "catalog_media_insert_staff" on storage.objects;
+create policy "catalog_media_insert_staff"
+	on storage.objects for insert
+	to authenticated
+	with check (bucket_id = 'catalog-media' and public.is_staff_or_admin());
+
+drop policy if exists "catalog_media_update_staff" on storage.objects;
+create policy "catalog_media_update_staff"
+	on storage.objects for update
+	to authenticated
+	using (bucket_id = 'catalog-media' and public.is_staff_or_admin())
+	with check (bucket_id = 'catalog-media' and public.is_staff_or_admin());
+
+drop policy if exists "catalog_media_delete_staff" on storage.objects;
+create policy "catalog_media_delete_staff"
+	on storage.objects for delete
+	to authenticated
+	using (bucket_id = 'catalog-media' and public.is_staff_or_admin());
