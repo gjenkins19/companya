@@ -21,8 +21,13 @@ npm run build
 ## 2. Supabase Setup
 
 1. Create a new project in [Supabase](https://supabase.com/dashboard).
-2. Open **SQL Editor** and run `supabase/schema.sql`.
-3. Run `supabase/seed.sql` to populate sample pricing tiers, inventory items, and packages.
+2. Apply the baseline migration and seed data using the **Supabase CLI** (recommended):
+   ```bash
+   supabase db reset --remote
+   ```
+   Or manually in the Supabase **SQL Editor**, run:
+   - `supabase/migrations/20261225000000_init_schema.sql`
+   - `supabase/seed.sql` (populates sample pricing tiers, inventory items, packages, and serialized `inventory_units` rows)
 4. In **Authentication → URL Configuration**, set your Site URL to `https://companya.net` (and add `http://localhost:5173` for local development).
 5. Copy **Project URL** and **anon public key** from **Project Settings → API** into `.env` (and Render env vars).
    - Optional: add `SUPABASE_SERVICE_ROLE_KEY` only as a server-side secret on Render if you plan to add admin server scripts later. Never expose it to the client.

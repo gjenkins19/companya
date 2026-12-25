@@ -1,5 +1,5 @@
 -- Company A, LLC — Sample Seed Data
--- Run this AFTER supabase/schema.sql in the Supabase SQL Editor.
+-- Run this AFTER supabase/migrations/20261225000000_init_schema.sql (automatically run by `supabase db reset --remote`).
 
 -- Pricing Tiers
 insert into public.pricing_tiers (name, discount_pct, description)
@@ -82,3 +82,81 @@ join public.packages p on p.name = v.package_name
 join public.inventory_items i on i.sku = v.item_sku
 on conflict (package_id, inventory_item_id) do update set
 	qty = excluded.qty;
+
+-- Serialized Physical Units (idempotent backfill matching seeded total_qty / broken_qty)
+-- Note: insert into inventory_units fires trg_sync_inventory_item_counts, which keeps
+-- parent inventory_items.total_qty and broken_qty in sync automatically.
+do $$
+declare
+	v_item record;
+	v_existing_total integer;
+	v_existing_broken integer;
+	v_needed integer;
+	v_broken_needed integer;
+	v_seq integer;
+	v_tag text;
+	v_status text;
+	v_issue text;
+	v_i integer;
+begin
+	for v_item in
+		select id, sku, total_qty, broken_qty, issue_description
+		from public.inventory_items
+		order by sku
+	loop
+		select count(*)::integer
+		into v_existing_total
+		from public.inventory_units
+		where inventory_item_id = v_item.id
+			and status <> 'retired';
+
+		select count(*)::integer
+		into v_existing_broken
+		from public.inventory_units
+		where inventory_item_id = v_item.id
+			and status in ('broken', 'maintenance');
+
+		v_needed := greatest(0, v_item.total_qty - v_existing_total);
+		v_broken_needed := greatest(0, v_item.broken_qty - v_existing_broken);
+		v_seq := 1;
+
+		for v_i in 1..v_needed loop
+			loop
+				v_tag := upper(v_item.sku) || '-' || lpad(v_seq::text, 3, '0');
+				exit when not exists (
+					select 1
+					from public.inventory_units
+					where asset_tag = v_tag or qr_code = v_tag
+				);
+				v_seq := v_seq + 1;
+			end loop;
+
+			if v_broken_needed > 0 then
+				v_status := 'broken';
+				v_issue := v_item.issue_description;
+				v_broken_needed := v_broken_needed - 1;
+			else
+				v_status := 'available';
+				v_issue := null;
+			end if;
+
+			insert into public.inventory_units (
+				inventory_item_id,
+				asset_tag,
+				qr_code,
+				status,
+				issue_description
+			)
+			values (
+				v_item.id,
+				v_tag,
+				v_tag,
+				v_status,
+				v_issue
+			)
+			on conflict (asset_tag) do nothing;
+
+			v_seq := v_seq + 1;
+		end loop;
+	end loop;
+end $$;
