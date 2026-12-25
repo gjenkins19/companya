@@ -7,7 +7,8 @@
 		computeCartAllocation,
 		computePackageUnitPrice,
 		computeRemainingByItemId,
-		formatCurrency
+		formatCurrency,
+		getRentableQty
 	} from '$lib/pricing';
 	import type {
 		AvailabilityRow,
@@ -80,7 +81,7 @@
 	let availableByItemId = $derived(
 		availabilityRows.length > 0
 			? new Map(availabilityRows.map((row) => [row.inventory_item_id, row.available_qty]))
-			: new Map(inventoryItems.map((item) => [item.id, item.total_qty]))
+			: new Map(inventoryItems.map((item) => [item.id, getRentableQty(item)]))
 	);
 
 	let requestedLineItems: RequestedLineItem[] = $derived([
@@ -134,7 +135,7 @@
 			const [itemsRes, packagesRes] = await Promise.all([
 				supabase
 					.from('inventory_items')
-					.select('id, sku, name, description, total_qty, unit_price, active')
+					.select('id, sku, name, description, total_qty, broken_qty, unit_price, active')
 					.eq('active', true)
 					.order('name'),
 				supabase
@@ -614,7 +615,7 @@
 					{:else}
 						<div class="grid">
 							{#each inventoryItems as item (item.id)}
-								{@const baselineAvail = availableByItemId.get(item.id) ?? item.total_qty}
+								{@const baselineAvail = availableByItemId.get(item.id) ?? getRentableQty(item)}
 								{@const fromPkgs = cartAllocation.fromPackages.get(item.id) ?? 0}
 								{@const remaining = remainingByItemId.get(item.id) ?? baselineAvail}
 								{@const qty = itemQuantities[item.id] ?? 0}
@@ -641,7 +642,11 @@
 												class:avail-ok={remaining > 0 || qty > 0}
 												class:avail-out={remaining === 0 && qty === 0}
 											>
-												{remaining} of {baselineAvail} left
+												{#if baselineAvail === 0}
+													Unavailable for dates
+												{:else}
+													{remaining} of {baselineAvail} left
+												{/if}
 											</span>
 											{#if fromPkgs > 0}
 												<small class="alloc-note">{fromPkgs} in packages</small>
