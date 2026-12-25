@@ -65,6 +65,22 @@
 	let notes = $state('');
 	let itemQuantities = $state<Record<string, number>>({});
 	let packageQuantities = $state<Record<string, number>>({});
+	let expandedCards = $state<Record<string, boolean>>({});
+
+	function isCardExpanded(key: string): boolean {
+		return Boolean(expandedCards[key]);
+	}
+
+	function toggleCard(key: string) {
+		expandedCards = { ...expandedCards, [key]: !expandedCards[key] };
+	}
+
+	function handleCardKeydown(event: KeyboardEvent, key: string) {
+		if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) {
+			event.preventDefault();
+			toggleCard(key);
+		}
+	}
 
 	// Quote & submission state
 	let quote = $state<QuoteResponse | null>(null);
@@ -534,23 +550,39 @@
 								{@const totalAvailable = calculatePackageAvailability(pkg, availableByItemId)}
 								{@const additionalAvailable = calculatePackageAvailability(pkg, remainingByItemId)}
 								{@const qty = packageQuantities[pkg.id] ?? 0}
-								<article class="card item-card" class:selected={qty > 0}>
-									{#if sanitizeHttpUrl(pkg.image_url)}
+								{@const cardKey = `pkg:${pkg.id}`}
+								{@const expanded = isCardExpanded(cardKey)}
+								<article
+									class="card item-card"
+									class:selected={qty > 0}
+									class:collapsed={!expanded}
+									role="button"
+									tabindex="0"
+									aria-expanded={expanded}
+									onclick={() => toggleCard(cardKey)}
+									onkeydown={(event) => handleCardKeydown(event, cardKey)}
+								>
+									{#if expanded && sanitizeHttpUrl(pkg.image_url)}
 										<div class="card-media">
 											<img src={sanitizeHttpUrl(pkg.image_url)} alt={pkg.name} loading="lazy" />
 										</div>
 									{/if}
 									<div class="item-head">
-										<div>
-											<h3>{pkg.name}</h3>
-											{#if pkg.sku}
-												<span class="sku">{pkg.sku}</span>
+										<div class="item-title-col">
+											<h3 class="item-title">
+												<span class="chevron" aria-hidden="true">{expanded ? '▾' : '▸'}</span>
+												<span>{pkg.name}</span>
+											</h3>
+											{#if expanded}
+												{#if pkg.sku}
+													<span class="sku">{pkg.sku}</span>
+												{/if}
+												<span class="pill">
+													{pricing.mode === 'fixed_price'
+														? 'Flat Package Rate'
+														: `${pkg.discount_pct}% Bundle Discount`}
+												</span>
 											{/if}
-											<span class="pill">
-												{pricing.mode === 'fixed_price'
-													? 'Flat Package Rate'
-													: `${pkg.discount_pct}% Bundle Discount`}
-											</span>
 										</div>
 										<div class="price">
 											<strong>{formatCurrency(pricing.unitPrice)}</strong>
@@ -558,23 +590,31 @@
 										</div>
 									</div>
 
-									{#if pkg.description}
-										<p class="desc">{pkg.description}</p>
-									{/if}
-									{#if sanitizeHttpUrl(pkg.info_url)}
-										<a class="info-link" href={sanitizeHttpUrl(pkg.info_url)} target="_blank" rel="noopener noreferrer">
-											Info / Data Sheet ↗
-										</a>
-									{/if}
+									{#if expanded}
+										{#if pkg.description}
+											<p class="desc">{pkg.description}</p>
+										{/if}
+										{#if sanitizeHttpUrl(pkg.info_url)}
+											<a
+												class="info-link"
+												href={sanitizeHttpUrl(pkg.info_url)}
+												target="_blank"
+												rel="noopener noreferrer"
+												onclick={(event) => event.stopPropagation()}
+											>
+												Info / Data Sheet ↗
+											</a>
+										{/if}
 
-									{#if pkg.package_items && pkg.package_items.length > 0}
-										<ul class="bundle-list">
-											{#each pkg.package_items as ref}
-												<li>
-													{ref.qty}× {ref.inventory_item?.name ?? 'Inventory item'}
-												</li>
-											{/each}
-										</ul>
+										{#if pkg.package_items && pkg.package_items.length > 0}
+											<ul class="bundle-list">
+												{#each pkg.package_items as ref}
+													<li>
+														{ref.qty}× {ref.inventory_item?.name ?? 'Inventory item'}
+													</li>
+												{/each}
+											</ul>
+										{/if}
 									{/if}
 
 									<div class="item-foot">
@@ -593,10 +633,13 @@
 												{totalAvailable} available
 											{/if}
 										</span>
-										<div class="stepper">
+										<div class="stepper" role="presentation" aria-label={`Quantity for ${pkg.name}`} onclick={(event) => event.stopPropagation()} onkeydown={(event) => event.stopPropagation()}>
 											<button
 												type="button"
-												onclick={() => adjustPackageQty(pkg.id, -1)}
+												onclick={(event) => {
+													event.stopPropagation();
+													adjustPackageQty(pkg.id, -1);
+												}}
 												disabled={qty <= 0}
 												aria-label={`Remove one ${pkg.name}`}
 											>
@@ -605,7 +648,10 @@
 											<span>{qty}</span>
 											<button
 												type="button"
-												onclick={() => adjustPackageQty(pkg.id, 1)}
+												onclick={(event) => {
+													event.stopPropagation();
+													adjustPackageQty(pkg.id, 1);
+												}}
 												disabled={additionalAvailable <= 0}
 												aria-label={`Add one ${pkg.name}`}
 											>
@@ -633,16 +679,32 @@
 								{@const fromPkgs = cartAllocation.fromPackages.get(item.id) ?? 0}
 								{@const remaining = remainingByItemId.get(item.id) ?? baselineAvail}
 								{@const qty = itemQuantities[item.id] ?? 0}
-								<article class="card item-card" class:selected={qty > 0}>
-									{#if sanitizeHttpUrl(item.image_url)}
+								{@const cardKey = `item:${item.id}`}
+								{@const expanded = isCardExpanded(cardKey)}
+								<article
+									class="card item-card"
+									class:selected={qty > 0}
+									class:collapsed={!expanded}
+									role="button"
+									tabindex="0"
+									aria-expanded={expanded}
+									onclick={() => toggleCard(cardKey)}
+									onkeydown={(event) => handleCardKeydown(event, cardKey)}
+								>
+									{#if expanded && sanitizeHttpUrl(item.image_url)}
 										<div class="card-media">
 											<img src={sanitizeHttpUrl(item.image_url)} alt={item.name} loading="lazy" />
 										</div>
 									{/if}
 									<div class="item-head">
-										<div>
-											<h3>{item.name}</h3>
-											<span class="sku">{item.sku}</span>
+										<div class="item-title-col">
+											<h3 class="item-title">
+												<span class="chevron" aria-hidden="true">{expanded ? '▾' : '▸'}</span>
+												<span>{item.name}</span>
+											</h3>
+											{#if expanded}
+												<span class="sku">{item.sku}</span>
+											{/if}
 										</div>
 										<div class="price">
 											<strong>{formatCurrency(Number(item.unit_price))}</strong>
@@ -650,13 +712,21 @@
 										</div>
 									</div>
 
-									{#if item.description}
-										<p class="desc">{item.description}</p>
-									{/if}
-									{#if sanitizeHttpUrl(item.info_url)}
-										<a class="info-link" href={sanitizeHttpUrl(item.info_url)} target="_blank" rel="noopener noreferrer">
-											Info / Data Sheet ↗
-										</a>
+									{#if expanded}
+										{#if item.description}
+											<p class="desc">{item.description}</p>
+										{/if}
+										{#if sanitizeHttpUrl(item.info_url)}
+											<a
+												class="info-link"
+												href={sanitizeHttpUrl(item.info_url)}
+												target="_blank"
+												rel="noopener noreferrer"
+												onclick={(event) => event.stopPropagation()}
+											>
+												Info / Data Sheet ↗
+											</a>
+										{/if}
 									{/if}
 
 									<div class="item-foot">
@@ -672,14 +742,17 @@
 													{remaining} of {baselineAvail} left
 												{/if}
 											</span>
-											{#if fromPkgs > 0}
+											{#if expanded && fromPkgs > 0}
 												<small class="alloc-note">{fromPkgs} in packages</small>
 											{/if}
 										</div>
-										<div class="stepper">
+										<div class="stepper" role="presentation" aria-label={`Quantity for ${item.name}`} onclick={(event) => event.stopPropagation()} onkeydown={(event) => event.stopPropagation()}>
 											<button
 												type="button"
-												onclick={() => adjustItemQty(item.id, -1)}
+												onclick={(event) => {
+													event.stopPropagation();
+													adjustItemQty(item.id, -1);
+												}}
 												disabled={qty <= 0}
 												aria-label={`Remove one ${item.name}`}
 											>
@@ -688,7 +761,10 @@
 											<span>{qty}</span>
 											<button
 												type="button"
-												onclick={() => adjustItemQty(item.id, 1)}
+												onclick={(event) => {
+													event.stopPropagation();
+													adjustItemQty(item.id, 1);
+												}}
 												disabled={remaining <= 0}
 												aria-label={`Add one ${item.name}`}
 											>
@@ -1069,13 +1145,34 @@
 		display: grid;
 		grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
 		gap: 0.9rem;
+		align-items: start;
 	}
 
 	.item-card {
 		display: flex;
 		flex-direction: column;
 		gap: 0.65rem;
-		transition: border-color 0.15s ease;
+		cursor: pointer;
+		transition: border-color 0.15s ease, box-shadow 0.15s ease;
+	}
+
+	.item-card:hover {
+		border-color: var(--primary);
+	}
+
+	.item-card:focus-visible {
+		outline: 2px solid var(--primary);
+		outline-offset: 2px;
+	}
+
+	.item-card.collapsed {
+		padding: 0.75rem 0.95rem;
+		gap: 0.4rem;
+	}
+
+	.item-card.collapsed .item-foot {
+		border-top: 0;
+		padding-top: 0;
 	}
 
 	.item-card.selected {
@@ -1090,9 +1187,31 @@
 		align-items: flex-start;
 	}
 
+	.item-title-col {
+		min-width: 0;
+	}
+
 	.item-head h3 {
 		margin: 0 0 0.2rem;
 		font-size: 1rem;
+	}
+
+	.item-card.collapsed .item-head h3 {
+		margin: 0;
+		font-size: 0.95rem;
+	}
+
+	.item-title {
+		display: flex;
+		align-items: flex-start;
+		gap: 0.35rem;
+	}
+
+	.chevron {
+		color: var(--text-muted);
+		font-size: 0.85em;
+		line-height: 1.45;
+		flex-shrink: 0;
 	}
 
 	.sku {
