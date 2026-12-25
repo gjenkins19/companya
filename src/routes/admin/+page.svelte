@@ -64,6 +64,7 @@
 
 	// Package form
 	let editingPackageId = $state<string | null>(null);
+	let pkgSku = $state('');
 	let pkgName = $state('');
 	let pkgDescription = $state('');
 	let pkgPricingMode = $state<'discount' | 'fixed'>('discount');
@@ -245,7 +246,7 @@
 				supabase
 					.from('packages')
 					.select(
-						'id, name, description, fixed_price, discount_pct, image_url, info_url, active, package_items(inventory_item_id, qty, inventory_item:inventory_items(id, sku, name, unit_price, total_qty))'
+						'id, sku, name, description, fixed_price, discount_pct, image_url, info_url, active, package_items(inventory_item_id, qty, inventory_item:inventory_items(id, sku, name, unit_price, total_qty))'
 					)
 					.order('name'),
 				supabase
@@ -510,6 +511,7 @@
 	// ---------------- Package CRUD ----------------
 	function resetPackageForm() {
 		editingPackageId = null;
+		pkgSku = '';
 		pkgName = '';
 		pkgDescription = '';
 		pkgPricingMode = 'discount';
@@ -524,6 +526,7 @@
 
 	function editPackage(pkg: PackageRecord) {
 		editingPackageId = pkg.id;
+		pkgSku = pkg.sku ?? '';
 		pkgName = pkg.name;
 		pkgDescription = pkg.description ?? '';
 		if (pkg.fixed_price !== null && pkg.fixed_price !== undefined) {
@@ -585,6 +588,7 @@
 			}
 
 			const payload = {
+				sku: pkgSku.trim() || null,
 				name: pkgName.trim(),
 				description: pkgDescription.trim() || null,
 				fixed_price:
@@ -1136,6 +1140,10 @@
 					<h2>{editingPackageId ? 'Edit Package' : 'Create Package'}</h2>
 					<form onsubmit={savePackage} class="stack">
 						<div class="field">
+							<label for="pkg-sku">SKU (optional)</label>
+							<input id="pkg-sku" placeholder="PKG-CONF-01" bind:value={pkgSku} />
+						</div>
+						<div class="field">
 							<label for="pkg-name">Package Name</label>
 							<input id="pkg-name" required placeholder="Conference Room Starter" bind:value={pkgName} />
 						</div>
@@ -1259,6 +1267,7 @@
 						<table>
 							<thead>
 								<tr>
+									<th>SKU</th>
 									<th>Name</th>
 									<th>Daily Rate</th>
 									<th>Included Items</th>
@@ -1269,6 +1278,7 @@
 							<tbody>
 								{#each packages as pkg (pkg.id)}
 									<tr>
+										<td class="mono">{pkg.sku ?? '—'}</td>
 										<td>
 											<div class="name-with-thumb">
 												{#if sanitizeHttpUrl(pkg.image_url)}

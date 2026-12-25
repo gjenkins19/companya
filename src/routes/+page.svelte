@@ -142,7 +142,7 @@
 				supabase
 					.from('packages')
 					.select(
-						'id, name, description, fixed_price, discount_pct, image_url, info_url, active, package_items(inventory_item_id, qty, inventory_item:inventory_items(id, sku, name, unit_price, total_qty))'
+						'id, sku, name, description, fixed_price, discount_pct, image_url, info_url, active, package_items(inventory_item_id, qty, inventory_item:inventory_items(id, sku, name, unit_price, total_qty))'
 					)
 					.eq('active', true)
 					.order('name')
@@ -543,6 +543,9 @@
 									<div class="item-head">
 										<div>
 											<h3>{pkg.name}</h3>
+											{#if pkg.sku}
+												<span class="sku">{pkg.sku}</span>
+											{/if}
 											<span class="pill">
 												{pricing.mode === 'fixed_price'
 													? 'Flat Package Rate'
@@ -1093,6 +1096,8 @@
 	}
 
 	.sku {
+		display: block;
+		margin-bottom: 0.2rem;
 		font-size: 0.75rem;
 		color: var(--text-muted);
 		font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
