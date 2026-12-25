@@ -48,6 +48,8 @@ create table if not exists public.inventory_items (
 	broken_qty integer not null default 0,
 	issue_description text,
 	unit_price numeric(10, 2) not null default 0 check (unit_price >= 0),
+	image_url text,
+	info_url text,
 	constraint inventory_items_broken_qty_check check (broken_qty >= 0 and broken_qty <= total_qty),
 	active boolean not null default true,
 	created_at timestamptz not null default now()
@@ -72,6 +74,8 @@ create table if not exists public.packages (
 	description text,
 	fixed_price numeric(10, 2) check (fixed_price is null or fixed_price >= 0),
 	discount_pct numeric(5, 2) not null default 0 check (discount_pct >= 0 and discount_pct <= 100),
+	image_url text,
+	info_url text,
 	active boolean not null default true,
 	created_at timestamptz not null default now()
 );

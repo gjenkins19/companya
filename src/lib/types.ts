@@ -29,6 +29,8 @@ export interface InventoryItem {
 	broken_qty: number;
 	issue_description: string | null;
 	unit_price: number;
+	image_url?: string | null;
+	info_url?: string | null;
 	active: boolean;
 }
 
@@ -58,6 +60,8 @@ export interface PackageRecord {
 	description: string | null;
 	fixed_price: number | null;
 	discount_pct: number;
+	image_url?: string | null;
+	info_url?: string | null;
 	active: boolean;
 	package_items?: PackageItemRef[];
 }
