@@ -12,32 +12,34 @@ on conflict (name) do update set
 	description = excluded.description;
 
 -- Inventory Items
-insert into public.inventory_items (sku, name, description, total_qty, broken_qty, unit_price, image_url, info_url, active)
+insert into public.inventory_items (sku, name, description, total_qty, broken_qty, retail_price, unit_price, image_url, info_url, active)
 values
-	('AV-PROJ-4K', '4K Laser Projector', '6,000-lumen laser projector with HDMI & SDI inputs.', 6, 0, 175.00, null, null, true),
-	('AV-SCRN-120', '120" Fast-Fold Screen', 'Portable front/rear projection screen with frame kit.', 4, 0, 85.00, null, null, true),
-	('AUD-SPK-12', 'Powered PA Speaker (12")', 'Active 1,000W speaker with tripod stand and XLR cable.', 12, 0, 55.00, null, null, true),
-	('AUD-MIC-WL', 'Wireless Handheld Mic Kit', 'Dual-channel UHF receiver with two handheld mics.', 8, 0, 65.00, null, null, true),
-	('PWR-DIST-20', '20A Power Distribution Box', 'Portable event power distro with surge protection.', 10, 0, 40.00, null, null, true),
-	('LGT-LED-BAR', 'LED Uplight Bar', 'RGBWA+UV battery-powered wireless uplight.', 16, 0, 25.00, null, null, true),
+	('AV-PROJ-4K', '4K Laser Projector', '6,000-lumen laser projector with HDMI & SDI inputs.', 6, 0, null, 175.00, null, null, true),
+	('AV-SCRN-120', '120" Fast-Fold Screen', 'Portable front/rear projection screen with frame kit.', 4, 0, null, 85.00, null, null, true),
+	('AUD-SPK-12', 'Powered PA Speaker (12")', 'Active 1,000W speaker with tripod stand and XLR cable.', 12, 0, null, 55.00, null, null, true),
+	('AUD-MIC-WL', 'Wireless Handheld Mic Kit', 'Dual-channel UHF receiver with two handheld mics.', 8, 0, null, 65.00, null, null, true),
+	('PWR-DIST-20', '20A Power Distribution Box', 'Portable event power distro with surge protection.', 10, 0, null, 40.00, null, null, true),
+	('LGT-LED-BAR', 'LED Uplight Bar', 'RGBWA+UV battery-powered wireless uplight.', 16, 0, null, 25.00, null, null, true),
 	(
 		'AUD-SPK-CP12',
 		'QSC CP12 Loudspeaker',
 		'QSC CP12 Loudspeaker',
 		5,
 		0,
-		0.00,
+		649.99,
+		32.50,
 		'https://www.qscaudio.com/uploads/pics/cp12_carousel1_01.png',
 		'https://www.qscaudio.com/solutions-products/loudspeakers/portable/powered/portable-pa/cp-series/cp12/',
 		true
 	),
 	(
 		'AUD-SPK-K12.2',
-		'QSC KS12.2 Loudspeaker',
-		'QSC KS12.2 Loudspeaker',
+		'QSC K12.2 Loudspeaker',
+		'QSC K12.2 Loudspeaker',
 		4,
 		0,
-		0.00,
+		899.99,
+		45.00,
 		'https://www.qscaudio.com/fileadmin/images/hero/rebrand2024/spk/k2/K12_2_Hero_Angles_01_1250x615.png',
 		'https://www.qscaudio.com/solutions-products/loudspeakers/portable/powered/portable-pa/k2-series/k122/',
 		true
@@ -48,7 +50,8 @@ values
 		'QSC KS118 Sub Woofer',
 		8,
 		0,
-		0.00,
+		2199.99,
+		110.00,
 		'https://www.qscaudio.com/uploads/pics/01_01.png',
 		'https://www.qscaudio.com/products-solutions/loudspeakers/portable/powered/subwoofers/ks-series/ks118/',
 		true
@@ -58,6 +61,7 @@ on conflict (sku) do update set
 	description = excluded.description,
 	total_qty = excluded.total_qty,
 	broken_qty = excluded.broken_qty,
+	retail_price = excluded.retail_price,
 	unit_price = excluded.unit_price,
 	image_url = excluded.image_url,
 	info_url = excluded.info_url,
