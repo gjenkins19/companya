@@ -55,6 +55,18 @@ values
 		'https://www.qscaudio.com/uploads/pics/01_01.png',
 		'https://www.qscaudio.com/products-solutions/loudspeakers/portable/powered/subwoofers/ks-series/ks118/',
 		true
+	),
+	(
+		'AUD-MIX-UI24R',
+		'Soundcraft Ui24R 24-Channel Digital Mixer',
+		'Rack-mountable 24-channel remote-controlled digital mixer and multi-track USB recorder with 20 Studer mic preamps and dual-band Wi-Fi.',
+		1,
+		0,
+		1499.00,
+		74.95,
+		null,
+		'https://www.soundcraft.com/en-US/products/ui24r',
+		true
 	)
 on conflict (sku) do update set
 	name = excluded.name,
