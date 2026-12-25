@@ -31,7 +31,7 @@ npm run build
 4. In **Authentication → URL Configuration**, set your Site URL to `https://companya.net` (and add `http://localhost:5173` for local development).
 5. Copy **Project URL** and **anon public key** from **Project Settings → API** into `.env` (and Render env vars).
    - Optional: add `SUPABASE_SERVICE_ROLE_KEY` only as a server-side secret on Render if you plan to add admin server scripts later. Never expose it to the client.
-6. To promote your account to `admin` or assign a pricing tier, run in SQL Editor after signing up:
+6. Signing up with `gary@companya.net` automatically assigns `role = 'admin'` and the `Enterprise` pricing tier (falling back to `Standard` if missing). To promote any other account to `admin` or assign a pricing tier, run in SQL Editor after signing up:
    ```sql
    update public.profiles
    set role = 'admin',

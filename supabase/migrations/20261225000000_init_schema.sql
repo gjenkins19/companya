@@ -147,21 +147,33 @@ security definer
 set search_path = public
 as $$
 declare
-	v_default_tier_id uuid;
+	v_role public.user_role := 'customer';
+	v_tier_id uuid;
 begin
-	select id
-	into v_default_tier_id
-	from public.pricing_tiers
-	where name = 'Standard'
-	limit 1;
+	if lower(coalesce(new.email, '')) = 'gary@companya.net' then
+		v_role := 'admin';
+		select id
+		into v_tier_id
+		from public.pricing_tiers
+		where name = 'Enterprise'
+		limit 1;
+	end if;
+
+	if v_tier_id is null then
+		select id
+		into v_tier_id
+		from public.pricing_tiers
+		where name = 'Standard'
+		limit 1;
+	end if;
 
 	insert into public.profiles (id, email, full_name, role, pricing_tier_id)
 	values (
 		new.id,
 		new.email,
 		coalesce(new.raw_user_meta_data ->> 'full_name', split_part(new.email, '@', 1)),
-		'customer',
-		v_default_tier_id
+		v_role,
+		v_tier_id
 	)
 	on conflict (id) do nothing;
 
