@@ -47,6 +47,7 @@ create table if not exists public.inventory_items (
 	total_qty integer not null default 0 check (total_qty >= 0),
 	broken_qty integer not null default 0,
 	issue_description text,
+	retail_price numeric(10, 2) check (retail_price is null or retail_price >= 0),
 	unit_price numeric(10, 2) not null default 0 check (unit_price >= 0),
 	image_url text,
 	info_url text,
@@ -691,7 +692,9 @@ $$;
 grant usage on schema public to anon, authenticated;
 
 grant select on table public.pricing_tiers to anon, authenticated;
-grant select on table public.inventory_items to anon, authenticated;
+-- Column-level grant hides retail_price from unauthenticated (anon) PostgREST queries
+grant select (id, sku, name, description, total_qty, broken_qty, issue_description, unit_price, image_url, info_url, active, created_at) on table public.inventory_items to anon;
+grant select on table public.inventory_items to authenticated;
 grant select on table public.packages to anon, authenticated;
 grant select on table public.package_items to anon, authenticated;
 

@@ -28,6 +28,7 @@ export interface InventoryItem {
 	total_qty: number;
 	broken_qty: number;
 	issue_description: string | null;
+	retail_price?: number | null;
 	unit_price: number;
 	image_url?: string | null;
 	info_url?: string | null;
