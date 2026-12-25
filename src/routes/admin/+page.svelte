@@ -351,7 +351,7 @@
 		itemDescription = item.description ?? '';
 		itemRetailPrice = item.retail_price !== null && item.retail_price !== undefined ? String(item.retail_price) : '';
 		itemUnitPrice = String(item.unit_price);
-		unitPriceManualOverride = Number(item.unit_price) > 0;
+		unitPriceManualOverride = Number(item.unit_price || 0) > 0;
 		itemTotalQty = String(item.total_qty);
 		itemBrokenQty = String(item.broken_qty ?? 0);
 		itemIssueDescription = item.issue_description ?? '';
@@ -361,17 +361,19 @@
 		clearAlerts();
 	}
 
-	function computeFivePctRental(rawRetail: string): string | null {
-		const trimmed = rawRetail.trim();
+	function computeFivePctRental(rawRetail: string | number | null | undefined): string | null {
+		const trimmed = String(rawRetail ?? '').trim();
 		if (!trimmed) return null;
 		const retail = Number(trimmed);
 		if (!Number.isFinite(retail) || retail < 0) return null;
-		return String(Math.round(retail * 0.05 * 100) / 100);
+		return (Math.round(retail * 0.05 * 100) / 100).toFixed(2);
 	}
 
-	function handleRetailPriceInput() {
+	function handleRetailPriceInput(event: Event) {
+		const raw = (event.currentTarget as HTMLInputElement).value;
+		itemRetailPrice = raw;
 		if (unitPriceManualOverride) return;
-		const suggested = computeFivePctRental(itemRetailPrice);
+		const suggested = computeFivePctRental(raw);
 		if (suggested !== null) {
 			itemUnitPrice = suggested;
 		}
@@ -405,7 +407,7 @@
 		busy = true;
 		try {
 			const parsedTotalQty = Math.max(0, Math.floor(Number(itemTotalQty)));
-			const trimmedRetail = itemRetailPrice.trim();
+			const trimmedRetail = String(itemRetailPrice ?? '').trim();
 			let parsedRetailPrice: number | null = null;
 			if (trimmedRetail !== '') {
 				const num = Number(trimmedRetail);
@@ -957,7 +959,7 @@
 						<div class="two-col">
 							<div class="field">
 								<label for="item-retail-price">Retail Price ($ — admin only)</label>
-								<input id="item-retail-price" type="number" step="0.01" min="0" placeholder="e.g. 2000.00" bind:value={itemRetailPrice} oninput={handleRetailPriceInput} />
+								<input id="item-retail-price" type="number" step="0.01" min="0" placeholder="e.g. 2000.00" value={itemRetailPrice} oninput={handleRetailPriceInput} />
 							</div>
 							<div class="field">
 								<label for="item-qty">Total Qty</label>
@@ -967,7 +969,7 @@
 						<div class="field">
 							<label for="item-price">Unit / Rental Price ($/day — defaults to 5% of retail)</label>
 							<div class="url-input-row">
-								<input id="item-price" type="number" step="0.01" min="0" required bind:value={itemUnitPrice} oninput={handleUnitPriceInput} />
+								<input id="item-price" type="number" step="0.01" min="0" required value={itemUnitPrice} oninput={(e) => { itemUnitPrice = (e.currentTarget as HTMLInputElement).value; handleUnitPriceInput(); }} />
 								<button type="button" class="btn btn-secondary btn-sm" disabled={computeFivePctRental(itemRetailPrice) === null} onclick={applyFivePctDefault}>Set to 5%</button>
 							</div>
 						</div>
