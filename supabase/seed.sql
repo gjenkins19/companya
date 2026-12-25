@@ -67,6 +67,54 @@ values
 		null,
 		'https://www.soundcraft.com/en-US/products/ui24r',
 		true
+	),
+	(
+		'AUD-MIX-UI12',
+		'Soundcraft Ui12 12-Channel Digital Mixer',
+		'Compact 12-channel remote-controlled digital mixer with built-in Wi-Fi, 4 XLR/TRS combo inputs, 4 XLR mic inputs, Lexicon FX, and dbx feedback suppression.',
+		1,
+		0,
+		489.00,
+		24.45,
+		null,
+		'https://www.harmanaudio.com/Ui12.html',
+		true
+	),
+	(
+		'AUD-MIX-LV7',
+		'Harbinger LV7 7-Channel Analog Mixer with Bluetooth',
+		'Compact 7-channel analog mixer with Bluetooth audio streaming.',
+		1,
+		0,
+		99.99,
+		5.00,
+		null,
+		'https://harbingeraudio.com/dp/lv7-7-channel-mixer-with-bluetooth/',
+		true
+	),
+	(
+		'AUD-MIX-LV12',
+		'Harbinger LV12 12-Channel Analog Mixer with Bluetooth',
+		'12-channel analog mixer with Bluetooth audio streaming.',
+		1,
+		0,
+		199.99,
+		10.00,
+		null,
+		'https://harbingeraudio.com/dp/lv12-12-channel-mixer-with-bluetooth/',
+		true
+	),
+	(
+		'AUD-MIX-SQ5',
+		'Allen & Heath SQ-5 48-Channel Digital Mixer',
+		'48-channel 96kHz digital mixer with motorized faders and onboard mic preamps.',
+		1,
+		0,
+		3799.00,
+		189.95,
+		null,
+		'https://www.allen-heath.com/hardware/sq/sq-5/',
+		true
 	)
 on conflict (sku) do update set
 	name = excluded.name,
