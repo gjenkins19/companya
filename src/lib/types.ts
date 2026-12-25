@@ -2,6 +2,8 @@ export type UserRole = 'admin' | 'staff' | 'customer';
 
 export type BookingStatus = 'pending' | 'confirmed' | 'cancelled' | 'completed';
 
+export type UnitStatus = 'available' | 'broken' | 'maintenance' | 'retired';
+
 export interface PricingTier {
 	id: string;
 	name: string;
@@ -28,6 +30,20 @@ export interface InventoryItem {
 	issue_description: string | null;
 	unit_price: number;
 	active: boolean;
+}
+
+export interface InventoryUnit {
+	id: string;
+	inventory_item_id: string;
+	asset_tag: string;
+	serial_number: string | null;
+	qr_code: string;
+	status: UnitStatus;
+	issue_description: string | null;
+	notes: string | null;
+	created_at: string;
+	updated_at: string;
+	inventory_item?: Pick<InventoryItem, 'id' | 'sku' | 'name' | 'unit_price' | 'active'>;
 }
 
 export interface PackageItemRef {
