@@ -115,6 +115,30 @@ values
 		null,
 		'https://www.allen-heath.com/hardware/sq/sq-5/',
 		true
+	),
+	(
+		'AUD-STN-SPS502',
+		'Proline SPS502 Speaker Stand 2-Pack with Carry Bag',
+		'Pair of steel tripod speaker stands with aluminum center shafts, 120 lb capacity per stand, 3.5'' to 6'' adjustable height (11 locking-pin holes), and padded carry bag.',
+		1,
+		0,
+		159.99,
+		8.00,
+		null,
+		'https://prolinestands.com/sps502-speaker-stand-two-pack/',
+		true
+	),
+	(
+		'AUD-STN-GFWID',
+		'Gator Frameworks GFW-ID-SPKR ID Series Lift-Assisted Speaker Stand',
+		'Lightweight 13 lb aluminum tripod speaker stand (60 lb capacity) with Lift-EEZ piston assist, 48"–75" height adjustment, leveling third leg for uneven surfaces, and 35mm sliding adapter.',
+		1,
+		0,
+		219.99,
+		11.00,
+		null,
+		'https://gatorco.com/product/gfw-id-spkr/',
+		true
 	)
 on conflict (sku) do update set
 	name = excluded.name,
