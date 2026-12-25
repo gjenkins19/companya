@@ -71,6 +71,7 @@ create table if not exists public.inventory_units (
 
 create table if not exists public.packages (
 	id uuid primary key default gen_random_uuid(),
+	sku text unique,
 	name text not null unique,
 	description text,
 	fixed_price numeric(10, 2) check (fixed_price is null or fixed_price >= 0),
@@ -449,7 +450,7 @@ begin
 			v_requested_map := jsonb_set(v_requested_map, array[v_req_key], to_jsonb(v_prev_qty + v_qty));
 
 		elsif v_type = 'package' then
-			select id, name, fixed_price, discount_pct, active
+			select id, sku, name, fixed_price, discount_pct, active
 			into v_pkg
 			from public.packages
 			where id = v_id and active = true;
@@ -479,6 +480,7 @@ begin
 				'type', 'package',
 				'id', v_pkg.id,
 				'name', v_pkg.name,
+				'sku', v_pkg.sku,
 				'qty', v_qty,
 				'days', v_days,
 				'unit_price', v_pkg_unit_price,
@@ -706,7 +708,7 @@ grant insert, update, delete on table public.package_items to authenticated;
 
 grant select, update on table public.profiles to authenticated;
 grant select, insert, update on table public.bookings to authenticated;
-grant select, insert, update on table public.booking_items to authenticated;
+grant select, insert on table public.booking_items to authenticated;
 
 alter table public.pricing_tiers enable row level security;
 alter table public.profiles enable row level security;

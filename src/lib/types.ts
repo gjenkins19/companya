@@ -57,6 +57,7 @@ export interface PackageItemRef {
 
 export interface PackageRecord {
 	id: string;
+	sku?: string | null;
 	name: string;
 	description: string | null;
 	fixed_price: number | null;

@@ -66,9 +66,10 @@ on conflict (sku) do update set
 -- Configured Packages
 -- Note: fixed_price = NULL uses discounted sum of underlying items (discount_pct).
 --       fixed_price != NULL overrides the sum with a flat daily rate.
-insert into public.packages (name, description, fixed_price, discount_pct, active)
+insert into public.packages (sku, name, description, fixed_price, discount_pct, active)
 values
 	(
+		'PKG-CONF-START',
 		'Conference Room Starter',
 		'4K projector, 120" screen, 2 PA speakers, and dual wireless mic kit.',
 		null,
@@ -76,6 +77,7 @@ values
 		true
 	),
 	(
+		'PKG-KEYNOTE',
 		'Keynote Stage Bundle',
 		'Flat-rate stage package with projection, sound, power, and accent lighting.',
 		475.00,
@@ -83,6 +85,7 @@ values
 		true
 	),
 	(
+		'PKG-LGT-AMB',
 		'Ambient Lighting Kit',
 		'Set of 4 battery-powered wireless LED uplight bars with power distro.',
 		null,
@@ -90,6 +93,7 @@ values
 		true
 	)
 on conflict (name) do update set
+	sku = excluded.sku,
 	description = excluded.description,
 	fixed_price = excluded.fixed_price,
 	discount_pct = excluded.discount_pct,
