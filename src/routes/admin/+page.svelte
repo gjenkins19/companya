@@ -52,7 +52,9 @@
 	let itemSku = $state('');
 	let itemName = $state('');
 	let itemDescription = $state('');
+	let itemRetailPrice = $state('');
 	let itemUnitPrice = $state('0');
+	let unitPriceManualOverride = $state(false);
 	let itemTotalQty = $state('1');
 	let itemBrokenQty = $state('0');
 	let itemIssueDescription = $state('');
@@ -238,7 +240,7 @@
 			const [itemsRes, pkgRes, tiersRes, bookingsRes, profilesRes] = await Promise.all([
 				supabase
 					.from('inventory_items')
-					.select('id, sku, name, description, total_qty, broken_qty, issue_description, unit_price, image_url, info_url, active')
+					.select('id, sku, name, description, total_qty, broken_qty, issue_description, retail_price, unit_price, image_url, info_url, active')
 					.order('name'),
 				supabase
 					.from('packages')
@@ -331,7 +333,9 @@
 		itemSku = '';
 		itemName = '';
 		itemDescription = '';
+		itemRetailPrice = '';
 		itemUnitPrice = '0';
+		unitPriceManualOverride = false;
 		itemTotalQty = '1';
 		itemBrokenQty = '0';
 		itemIssueDescription = '';
@@ -345,7 +349,9 @@
 		itemSku = item.sku;
 		itemName = item.name;
 		itemDescription = item.description ?? '';
+		itemRetailPrice = item.retail_price !== null && item.retail_price !== undefined ? String(item.retail_price) : '';
 		itemUnitPrice = String(item.unit_price);
+		unitPriceManualOverride = Number(item.unit_price) > 0;
 		itemTotalQty = String(item.total_qty);
 		itemBrokenQty = String(item.broken_qty ?? 0);
 		itemIssueDescription = item.issue_description ?? '';
@@ -353,6 +359,33 @@
 		itemInfoUrl = item.info_url ?? '';
 		itemActive = item.active;
 		clearAlerts();
+	}
+
+	function computeFivePctRental(rawRetail: string): string | null {
+		const trimmed = rawRetail.trim();
+		if (!trimmed) return null;
+		const retail = Number(trimmed);
+		if (!Number.isFinite(retail) || retail < 0) return null;
+		return String(Math.round(retail * 0.05 * 100) / 100);
+	}
+
+	function handleRetailPriceInput() {
+		if (unitPriceManualOverride) return;
+		const suggested = computeFivePctRental(itemRetailPrice);
+		if (suggested !== null) {
+			itemUnitPrice = suggested;
+		}
+	}
+
+	function handleUnitPriceInput() {
+		unitPriceManualOverride = true;
+	}
+
+	function applyFivePctDefault() {
+		const suggested = computeFivePctRental(itemRetailPrice);
+		if (suggested === null) return;
+		itemUnitPrice = suggested;
+		unitPriceManualOverride = false;
 	}
 
 	function handleMarkBrokenToggle(checked: boolean) {
@@ -372,6 +405,15 @@
 		busy = true;
 		try {
 			const parsedTotalQty = Math.max(0, Math.floor(Number(itemTotalQty)));
+			const trimmedRetail = itemRetailPrice.trim();
+			let parsedRetailPrice: number | null = null;
+			if (trimmedRetail !== '') {
+				const num = Number(trimmedRetail);
+				if (!Number.isFinite(num) || num < 0) {
+					throw new Error('Retail price must be a valid non-negative number.');
+				}
+				parsedRetailPrice = Math.round(num * 100) / 100;
+			}
 			const parsedBrokenQty = Math.max(0, Math.floor(Number(itemBrokenQty || 0)));
 			if (parsedBrokenQty > parsedTotalQty) {
 				throw new Error('Broken qty cannot exceed Total Qty.');
@@ -390,6 +432,7 @@
 				sku: itemSku.trim(),
 				name: itemName.trim(),
 				description: itemDescription.trim() || null,
+				retail_price: parsedRetailPrice,
 				unit_price: Math.max(0, Number(itemUnitPrice)),
 				total_qty: parsedTotalQty,
 				broken_qty: parsedBrokenQty,
@@ -913,12 +956,19 @@
 						</div>
 						<div class="two-col">
 							<div class="field">
-								<label for="item-price">Unit Price ($/day)</label>
-								<input id="item-price" type="number" step="0.01" min="0" required bind:value={itemUnitPrice} />
+								<label for="item-retail-price">Retail Price ($ — admin only)</label>
+								<input id="item-retail-price" type="number" step="0.01" min="0" placeholder="e.g. 2000.00" bind:value={itemRetailPrice} oninput={handleRetailPriceInput} />
 							</div>
 							<div class="field">
 								<label for="item-qty">Total Qty</label>
 								<input id="item-qty" type="number" step="1" min="0" required bind:value={itemTotalQty} />
+							</div>
+						</div>
+						<div class="field">
+							<label for="item-price">Unit / Rental Price ($/day — defaults to 5% of retail)</label>
+							<div class="url-input-row">
+								<input id="item-price" type="number" step="0.01" min="0" required bind:value={itemUnitPrice} oninput={handleUnitPriceInput} />
+								<button type="button" class="btn btn-secondary btn-sm" disabled={computeFivePctRental(itemRetailPrice) === null} onclick={applyFivePctDefault}>Set to 5%</button>
 							</div>
 						</div>
 						<div class="sub-box stack-sm">
@@ -1033,7 +1083,12 @@
 												</small>
 											{/if}
 										</td>
-										<td class="num">{formatCurrency(Number(item.unit_price))}</td>
+										<td class="num">
+											{formatCurrency(Number(item.unit_price))}
+											{#if item.retail_price !== null && item.retail_price !== undefined}
+												<small class="cell-sub">Retail: {formatCurrency(Number(item.retail_price))}</small>
+											{/if}
+										</td>
 										<td class="num">
 											{item.total_qty}
 											{#if item.broken_qty > 0}
@@ -1913,7 +1968,8 @@
 		flex-wrap: wrap;
 	}
 
-	.url-input-row input[type='url'] {
+	.url-input-row input[type='url'],
+	.url-input-row input[type='number'] {
 		flex: 1 1 180px;
 		min-width: 0;
 	}
