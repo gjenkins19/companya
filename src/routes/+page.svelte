@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import type { SupabaseClient, User } from '@supabase/supabase-js';
 	import { getSupabaseBrowserClient } from '$lib/supabase';
+	import { sanitizeHttpUrl } from '$lib/url';
 	import {
 		calculatePackageAvailability,
 		computeCartAllocation,
@@ -135,13 +136,13 @@
 			const [itemsRes, packagesRes] = await Promise.all([
 				supabase
 					.from('inventory_items')
-					.select('id, sku, name, description, total_qty, broken_qty, unit_price, active')
+					.select('id, sku, name, description, total_qty, broken_qty, unit_price, image_url, info_url, active')
 					.eq('active', true)
 					.order('name'),
 				supabase
 					.from('packages')
 					.select(
-						'id, name, description, fixed_price, discount_pct, active, package_items(inventory_item_id, qty, inventory_item:inventory_items(id, sku, name, unit_price, total_qty))'
+						'id, name, description, fixed_price, discount_pct, image_url, info_url, active, package_items(inventory_item_id, qty, inventory_item:inventory_items(id, sku, name, unit_price, total_qty))'
 					)
 					.eq('active', true)
 					.order('name')
@@ -534,6 +535,11 @@
 								{@const additionalAvailable = calculatePackageAvailability(pkg, remainingByItemId)}
 								{@const qty = packageQuantities[pkg.id] ?? 0}
 								<article class="card item-card" class:selected={qty > 0}>
+									{#if sanitizeHttpUrl(pkg.image_url)}
+										<div class="card-media">
+											<img src={sanitizeHttpUrl(pkg.image_url)} alt={pkg.name} loading="lazy" />
+										</div>
+									{/if}
 									<div class="item-head">
 										<div>
 											<h3>{pkg.name}</h3>
@@ -551,6 +557,11 @@
 
 									{#if pkg.description}
 										<p class="desc">{pkg.description}</p>
+									{/if}
+									{#if sanitizeHttpUrl(pkg.info_url)}
+										<a class="info-link" href={sanitizeHttpUrl(pkg.info_url)} target="_blank" rel="noopener noreferrer">
+											Info / Data Sheet ↗
+										</a>
 									{/if}
 
 									{#if pkg.package_items && pkg.package_items.length > 0}
@@ -620,6 +631,11 @@
 								{@const remaining = remainingByItemId.get(item.id) ?? baselineAvail}
 								{@const qty = itemQuantities[item.id] ?? 0}
 								<article class="card item-card" class:selected={qty > 0}>
+									{#if sanitizeHttpUrl(item.image_url)}
+										<div class="card-media">
+											<img src={sanitizeHttpUrl(item.image_url)} alt={item.name} loading="lazy" />
+										</div>
+									{/if}
 									<div class="item-head">
 										<div>
 											<h3>{item.name}</h3>
@@ -633,6 +649,11 @@
 
 									{#if item.description}
 										<p class="desc">{item.description}</p>
+									{/if}
+									{#if sanitizeHttpUrl(item.info_url)}
+										<a class="info-link" href={sanitizeHttpUrl(item.info_url)} target="_blank" rel="noopener noreferrer">
+											Info / Data Sheet ↗
+										</a>
 									{/if}
 
 									<div class="item-foot">
@@ -1564,5 +1585,37 @@
 		font-weight: 600;
 		cursor: pointer;
 		padding: 0;
+	}
+
+	.card-media {
+		width: 100%;
+		aspect-ratio: 16 / 9;
+		border-radius: 8px;
+		overflow: hidden;
+		background: var(--surface-muted);
+		border: 1px solid var(--border);
+		margin-bottom: 0.35rem;
+	}
+
+	.card-media img {
+		width: 100%;
+		height: 100%;
+		object-fit: cover;
+		display: block;
+	}
+
+	.info-link {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.2rem;
+		font-size: 0.8rem;
+		font-weight: 600;
+		color: var(--primary);
+		text-decoration: none;
+		width: fit-content;
+	}
+
+	.info-link:hover {
+		text-decoration: underline;
 	}
 </style>
