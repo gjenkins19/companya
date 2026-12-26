@@ -94,7 +94,7 @@ create table if not exists public.bookings (
 	user_id uuid not null references auth.users (id) on delete restrict,
 	start_at timestamptz not null,
 	end_at timestamptz not null,
-	status public.booking_status not null default 'confirmed',
+	status public.booking_status not null default 'pending',
 	pricing_tier_snapshot text not null default 'Standard',
 	discount_pct_snapshot numeric(5, 2) not null default 0 check (discount_pct_snapshot >= 0 and discount_pct_snapshot <= 100),
 	subtotal numeric(12, 2) not null default 0 check (subtotal >= 0),
@@ -261,9 +261,11 @@ create trigger trg_sync_inventory_item_counts
 -- ---------------------------------------------------------------------------
 -- 4. Availability, Quote & Atomic Booking RPCs
 -- ---------------------------------------------------------------------------
+drop function if exists public.get_availability(timestamptz, timestamptz);
 create or replace function public.get_availability(
 	p_start_at timestamptz,
-	p_end_at timestamptz
+	p_end_at timestamptz,
+	p_exclude_booking_id uuid default null
 )
 returns table (
 	inventory_item_id uuid,
@@ -286,6 +288,7 @@ as $$
 		join public.bookings b on b.id = bi.booking_id
 		where bi.inventory_item_id is not null
 			and b.status in ('pending', 'confirmed')
+			and (p_exclude_booking_id is null or b.id <> p_exclude_booking_id)
 			and (
 				(b.start_at < p_end_at and b.end_at > p_start_at)
 				or (b.start_at = b.end_at and b.start_at >= p_start_at and b.start_at <= p_end_at)
@@ -302,6 +305,7 @@ as $$
 		join public.package_items pi on pi.package_id = bi.package_id
 		where bi.package_id is not null
 			and b.status in ('pending', 'confirmed')
+			and (p_exclude_booking_id is null or b.id <> p_exclude_booking_id)
 			and (
 				(b.start_at < p_end_at and b.end_at > p_start_at)
 				or (b.start_at = b.end_at and b.start_at >= p_start_at and b.start_at <= p_end_at)
@@ -654,7 +658,7 @@ begin
 		v_actor,
 		p_start_at,
 		p_end_at,
-		'confirmed',
+		'pending',
 		v_quote ->> 'pricing_tier',
 		(v_quote ->> 'discount_pct')::numeric(5, 2),
 		(v_quote ->> 'subtotal')::numeric(12, 2),
@@ -688,7 +692,7 @@ begin
 
 	return jsonb_build_object(
 		'id', v_booking_id,
-		'status', 'confirmed',
+		'status', 'pending',
 		'quote', v_quote
 	);
 end;
@@ -858,7 +862,7 @@ create policy "booking_items_insert_own"
 
 -- Function execution privileges
 grant execute on function public.is_staff_or_admin() to authenticated;
-grant execute on function public.get_availability(timestamptz, timestamptz) to anon, authenticated;
+grant execute on function public.get_availability(timestamptz, timestamptz, uuid) to anon, authenticated;
 grant execute on function public.compute_quote(timestamptz, timestamptz, jsonb, uuid) to anon, authenticated;
 grant execute on function public.create_booking_atomic(timestamptz, timestamptz, jsonb, text, uuid) to authenticated, service_role;
 
