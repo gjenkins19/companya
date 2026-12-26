@@ -1464,20 +1464,32 @@
 										</td>
 										<td class="num"><strong>{formatCurrency(Number(booking.total_price))}</strong></td>
 										<td>
-											<select
-												class="status-select"
-												value={booking.status}
-												disabled={busy}
-												onchange={(e) =>
-													updateBookingStatus(
-														booking.id,
-														(e.currentTarget as HTMLSelectElement).value as BookingStatus
-													)}
-											>
-												{#each BOOKING_STATUSES as statusOption}
-													<option value={statusOption}>{statusOption}</option>
-												{/each}
-											</select>
+											<div class="booking-status-actions">
+												{#if booking.status === 'pending'}
+													<button
+														type="button"
+														class="btn btn-primary btn-sm"
+														disabled={busy}
+														onclick={() => updateBookingStatus(booking.id, 'confirmed')}
+													>
+														Confirm
+													</button>
+												{/if}
+												<select
+													class="status-select"
+													value={booking.status}
+													disabled={busy}
+													onchange={(e) =>
+														updateBookingStatus(
+															booking.id,
+															(e.currentTarget as HTMLSelectElement).value as BookingStatus
+														)}
+												>
+													{#each BOOKING_STATUSES as statusOption}
+														<option value={statusOption}>{statusOption}</option>
+													{/each}
+												</select>
+											</div>
 										</td>
 									</tr>
 								{/each}
@@ -1883,6 +1895,13 @@
 	.pill-inactive {
 		background: var(--surface-muted);
 		color: var(--text-muted);
+	}
+
+	.booking-status-actions {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.45rem;
 	}
 
 	.status-select {

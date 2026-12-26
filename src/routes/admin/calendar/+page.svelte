@@ -767,6 +767,17 @@
 
 						<div class="drawer-section">
 							<h3>Quick Status Update</h3>
+							{#if selectedBooking.status === 'pending'}
+								<button
+									type="button"
+									class="btn btn-primary btn-sm"
+									style="width: 100%; margin-bottom: 0.55rem;"
+									disabled={busy}
+									onclick={() => updateBookingStatus(selectedBooking.id, 'confirmed')}
+								>
+									Confirm Booking
+								</button>
+							{/if}
 							<div class="status-btn-grid">
 								{#each BOOKING_STATUSES as status}
 									<button
