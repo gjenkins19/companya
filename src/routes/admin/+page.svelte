@@ -272,7 +272,7 @@
 				supabase
 					.from('bookings')
 					.select(
-						'id, user_id, start_at, end_at, status, pricing_tier_snapshot, discount_pct_snapshot, subtotal, discount_amount, total_price, notes, created_at, booking_items(id, item_name_snapshot, qty, unit_price_snapshot, line_total)'
+						'id, user_id, start_at, end_at, status, pricing_tier_snapshot, discount_pct_snapshot, subtotal, discount_amount, total_price, notes, created_at, booking_items(id, inventory_item_id, package_id, item_name_snapshot, qty, unit_price_snapshot, line_total)'
 					)
 					.order('created_at', { ascending: false })
 					.limit(50),
@@ -776,10 +776,74 @@
 	}
 
 	// ---------------- Bookings Status ----------------
+	async function verifyBookingAvailability(booking: AdminBookingRow): Promise<string | null> {
+		if (!supabase) return null;
+		const { data, error } = await supabase.rpc('get_availability', {
+			p_start_at: booking.start_at,
+			p_end_at: booking.end_at,
+			p_exclude_booking_id: booking.id
+		});
+		if (error || !Array.isArray(data)) return null;
+
+		const availById = new Map<string, { name: string; available_qty: number }>();
+		for (const row of data as Array<{ inventory_item_id: string; name: string; available_qty: number }>) {
+			availById.set(row.inventory_item_id, { name: row.name, available_qty: Number(row.available_qty) });
+		}
+
+		const pkgsById = new Map(packages.map((p) => [p.id, p]));
+		const demand = new Map<string, number>();
+		for (const bi of booking.booking_items ?? []) {
+			const qty = Math.max(0, Number(bi.qty) || 0);
+			if (qty === 0) continue;
+			if (bi.inventory_item_id) {
+				demand.set(bi.inventory_item_id, (demand.get(bi.inventory_item_id) ?? 0) + qty);
+			} else if (bi.package_id) {
+				const pkg = pkgsById.get(bi.package_id);
+				for (const ref of pkg?.package_items ?? []) {
+					demand.set(ref.inventory_item_id, (demand.get(ref.inventory_item_id) ?? 0) + qty * Number(ref.qty || 0));
+				}
+			}
+		}
+
+		const shortages: string[] = [];
+		for (const [itemId, reqQty] of demand.entries()) {
+			const info = availById.get(itemId);
+			if (!info) {
+				shortages.push(`Item ${itemId.slice(0, 8)} unavailable (requested ${reqQty})`);
+			} else if (reqQty > info.available_qty) {
+				shortages.push(`${info.name}: needs ${reqQty}, only ${info.available_qty} available`);
+			}
+		}
+		return shortages.length > 0 ? `Cannot confirm — already confirmed bookings leave insufficient stock (${shortages.join('; ')}).` : null;
+	}
+
 	async function updateBookingStatus(bookingId: string, status: BookingStatus) {
 		if (!supabase) return;
 		busy = true;
+		clearAlerts();
 		try {
+			if (status === 'confirmed') {
+				const { error: rpcErr } = await supabase.rpc('confirm_booking_atomic', {
+					p_booking_id: bookingId
+				});
+				if (!rpcErr) {
+					bookings = bookings.map((b) => (b.id === bookingId ? { ...b, status } : b));
+					setSuccess(`Confirmed booking #${bookingId.slice(0, 8)}.`);
+					return;
+				}
+				const msg = rpcErr.message?.toLowerCase() ?? '';
+				const isMissingRpc =
+					rpcErr.code === 'PGRST202' || msg.includes('confirm_booking_atomic') || msg.includes('schema cache');
+				if (!isMissingRpc) {
+					throw rpcErr;
+				}
+				const target = bookings.find((b) => b.id === bookingId);
+				if (target) {
+					const shortageMsg = await verifyBookingAvailability(target);
+					if (shortageMsg) throw new Error(shortageMsg);
+				}
+			}
+
 			const { error } = await supabase
 				.from('bookings')
 				.update({ status })
