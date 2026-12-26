@@ -78,6 +78,7 @@
 	let bookingSuccess = $state('');
 	let loadedBookingId = $state<string | null>(null);
 	let loadedBookingNotice = $state('');
+	let confirmingCancelBooking = $state(false);
 	let quoteCardEl = $state<HTMLDivElement | null>(null);
 
 	let quoteTimer: ReturnType<typeof setTimeout> | null = null;
@@ -118,6 +119,14 @@
 
 	let totalSelectedCount = $derived(selectedPackageCount + selectedItemCount);
 	let hasDateRange = $derived(getIsoRange() !== null);
+	let loadedBooking = $derived(
+		loadedBookingId ? (bookings.find((b) => b.id === loadedBookingId) ?? null) : null
+	);
+	let isEditingActiveBooking = $derived(
+		loadedBooking !== null &&
+		loadedBooking.status !== 'cancelled' &&
+		loadedBooking.status !== 'completed'
+	);
 
 	let visiblePackages = $derived(
 		hasDateRange
@@ -216,7 +225,7 @@
 	): AvailabilityRow[] {
 		if (!bookingId) return rows;
 		const booking = bookings.find((b) => b.id === bookingId);
-		if (!booking || (booking.status !== 'pending' && booking.status !== 'confirmed')) {
+		if (!booking || booking.status !== 'confirmed') {
 			return rows;
 		}
 
@@ -428,6 +437,7 @@
 		bookingSuccess = '';
 		quoteError = '';
 		loadedBookingNotice = '';
+		confirmingCancelBooking = false;
 
 		startAtLocal = toLocalDateTimeInput(booking.start_at);
 		endAtLocal = toLocalDateTimeInput(booking.end_at);
@@ -485,7 +495,7 @@
 		} else if ((booking.booking_items ?? []).length === 0) {
 			loadedBookingNotice = 'Loaded booking dates. No line items were attached to this booking.';
 		} else {
-			loadedBookingNotice = 'Loaded booking into Quote Summary (excluding its own reservation from availability). Live pricing updated.';
+			loadedBookingNotice = `Loaded booking #${booking.id.slice(0, 8)} (${booking.status}). Edit dates/items to update, or cancel it below.`;
 		}
 
 		void fetchQuote();
@@ -500,6 +510,7 @@
 		bookingError = '';
 		loadedBookingId = null;
 		loadedBookingNotice = '';
+		confirmingCancelBooking = false;
 		if (hasDateRange) {
 			void refreshAvailability();
 		}
@@ -547,6 +558,7 @@
 		bookings = [];
 		loadedBookingId = null;
 		loadedBookingNotice = '';
+		confirmingCancelBooking = false;
 		scheduleQuoteRefresh();
 	}
 
@@ -602,6 +614,105 @@
 			await Promise.all([refreshAvailability(), loadProfileAndBookings(sessionUser.id, accessToken)]);
 		} catch (err) {
 			bookingError = err instanceof Error ? err.message : 'Network error submitting booking.';
+		} finally {
+			bookingLoading = false;
+		}
+	}
+
+	async function updateBooking() {
+		bookingError = '';
+		bookingSuccess = '';
+		confirmingCancelBooking = false;
+
+		if (!sessionUser || !accessToken || !loadedBookingId) {
+			bookingError = 'Sign in and load a booking to update it.';
+			return;
+		}
+
+		const range = getIsoRange();
+		if (!range || requestedLineItems.length === 0) {
+			bookingError = 'Choose valid dates and at least one item or package.';
+			return;
+		}
+
+		bookingLoading = true;
+		try {
+			const targetId = loadedBookingId;
+			const res = await fetch(`/api/bookings/${targetId}`, {
+				method: 'PATCH',
+				headers: {
+					'Content-Type': 'application/json',
+					Authorization: `Bearer ${accessToken}`
+				},
+				body: JSON.stringify({
+					start_at: range.startIso,
+					end_at: range.endIso,
+					items: requestedLineItems,
+					notes: notes.trim() || null
+				})
+			});
+
+			const payload = await res.json();
+			if (!res.ok) {
+				bookingError = payload.error ?? 'Could not update booking.';
+				return;
+			}
+
+			bookingSuccess = `Booking updated (#${targetId.slice(0, 8)}) and moved to pending admin confirmation. Total: ${formatCurrency(
+				payload.quote?.total_price ?? quote?.total_price ?? 0
+			)}.`;
+			loadedBookingNotice = '';
+			loadedBookingId = null;
+			itemQuantities = {};
+			packageQuantities = {};
+			notes = '';
+			quote = null;
+
+			await Promise.all([refreshAvailability(), loadProfileAndBookings(sessionUser.id, accessToken)]);
+		} catch (err) {
+			bookingError = err instanceof Error ? err.message : 'Network error updating booking.';
+		} finally {
+			bookingLoading = false;
+		}
+	}
+
+	async function cancelLoadedBooking() {
+		bookingError = '';
+		bookingSuccess = '';
+
+		if (!sessionUser || !accessToken || !loadedBookingId) {
+			bookingError = 'Sign in and load a booking to cancel it.';
+			return;
+		}
+
+		bookingLoading = true;
+		try {
+			const targetId = loadedBookingId;
+			const res = await fetch(`/api/bookings/${targetId}`, {
+				method: 'DELETE',
+				headers: {
+					Authorization: `Bearer ${accessToken}`
+				}
+			});
+
+			const payload = await res.json();
+			if (!res.ok) {
+				bookingError = payload.error ?? 'Could not cancel booking.';
+				return;
+			}
+
+			bookingSuccess = `Booking #${targetId.slice(0, 8)} cancelled.`;
+			loadedBookingId = null;
+			loadedBookingNotice = '';
+			confirmingCancelBooking = false;
+			itemQuantities = {};
+			packageQuantities = {};
+			notes = '';
+			quote = null;
+
+			await Promise.all([refreshAvailability(), loadProfileAndBookings(sessionUser.id, accessToken)]);
+		} catch (err) {
+			bookingError = err instanceof Error ? err.message : 'Network error cancelling booking.';
 		} finally {
 			bookingLoading = false;
 		}
@@ -1129,19 +1240,74 @@
 						></textarea>
 					</div>
 
-					<button
-						class="btn btn-primary btn-block"
-						onclick={submitBooking}
-						disabled={bookingLoading || !quote.availability_ok}
-					>
-						{#if bookingLoading}
-							Submitting Booking…
-						{:else if sessionUser}
-							Submit Booking Request
-						{:else}
-							Sign In to Book
-						{/if}
-					</button>
+					{#if isEditingActiveBooking}
+						<div class="quote-actions-stack">
+							<button
+								type="button"
+								class="btn btn-primary btn-block"
+								onclick={updateBooking}
+								disabled={bookingLoading || !quote.availability_ok}
+							>
+								{bookingLoading ? 'Updating Booking…' : 'Update Booking'}
+							</button>
+
+							{#if confirmingCancelBooking}
+								<div class="inline-cancel-confirm">
+									<span>Cancel booking #{loadedBookingId?.slice(0, 8)}?</span>
+									<div class="inline-cancel-actions">
+										<button
+											type="button"
+											class="btn btn-danger btn-sm"
+											onclick={cancelLoadedBooking}
+											disabled={bookingLoading}
+										>
+											{bookingLoading ? 'Cancelling…' : 'Yes, Cancel'}
+										</button>
+										<button
+											type="button"
+											class="btn btn-secondary btn-sm"
+											onclick={() => (confirmingCancelBooking = false)}
+											disabled={bookingLoading}
+										>
+											Keep
+										</button>
+									</div>
+								</div>
+							{:else}
+								<button
+									type="button"
+									class="btn btn-danger-outline btn-block"
+									onclick={() => (confirmingCancelBooking = true)}
+									disabled={bookingLoading}
+								>
+									Cancel Booking
+								</button>
+							{/if}
+
+							<button
+								type="button"
+								class="link-btn subtle-link"
+								style="align-self: center; margin-top: 0.15rem;"
+								onclick={clearSelection}
+							>
+								Start New Booking
+							</button>
+						</div>
+					{:else}
+						<button
+							class="btn btn-primary btn-block"
+							onclick={submitBooking}
+							disabled={bookingLoading || !quote.availability_ok}
+						>
+							{#if bookingLoading}
+								Submitting Booking…
+							{:else if sessionUser}
+								Submit Booking Request
+							{:else}
+								Sign In to Book
+							{/if}
+						</button>
+					{/if}
 				{/if}
 			</div>
 
@@ -1801,6 +1967,53 @@
 
 	.btn-block {
 		width: 100%;
+	}
+
+	.btn-sm {
+		padding: 0.35rem 0.7rem;
+		font-size: 0.82rem;
+	}
+
+	.btn-danger {
+		background: var(--danger);
+		color: #fff;
+	}
+
+	.btn-danger:hover:not(:disabled) {
+		filter: brightness(0.92);
+	}
+
+	.btn-danger-outline {
+		background: var(--surface);
+		border-color: var(--danger);
+		color: var(--danger);
+	}
+
+	.btn-danger-outline:hover:not(:disabled) {
+		background: var(--danger-soft);
+	}
+
+	.quote-actions-stack {
+		display: flex;
+		flex-direction: column;
+		gap: 0.5rem;
+	}
+
+	.inline-cancel-confirm {
+		display: flex;
+		flex-direction: column;
+		gap: 0.45rem;
+		padding: 0.65rem 0.75rem;
+		border-radius: 8px;
+		background: var(--danger-soft);
+		color: var(--danger);
+		font-size: 0.84rem;
+		font-weight: 600;
+	}
+
+	.inline-cancel-actions {
+		display: flex;
+		gap: 0.45rem;
 	}
 
 	.alert {
