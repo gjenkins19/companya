@@ -57,8 +57,8 @@ export const POST: RequestHandler = async ({ request }) => {
 		return json({ error: 'Valid ISO start_at and end_at timestamps are required.' }, { status: 400 });
 	}
 
-	if (Date.parse(endAt) <= Date.parse(startAt)) {
-		return json({ error: 'end_at must be later than start_at.' }, { status: 400 });
+	if (Date.parse(endAt) < Date.parse(startAt)) {
+		return json({ error: 'end_at must be on or after start_at.' }, { status: 400 });
 	}
 
 	if (items.length === 0) {

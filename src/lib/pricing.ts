@@ -33,8 +33,8 @@ export function calculateRentalDays(startAt: string, endAt: string): number {
 	const startMs = Date.parse(startAt);
 	const endMs = Date.parse(endAt);
 
-	if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs <= startMs) {
-		throw new Error('Invalid date range: end_at must be after start_at.');
+	if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs < startMs) {
+		throw new Error('Invalid date range: end_at must be on or after start_at.');
 	}
 
 	const diffDays = (endMs - startMs) / (1000 * 60 * 60 * 24);

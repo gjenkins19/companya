@@ -102,7 +102,7 @@ create table if not exists public.bookings (
 	total_price numeric(12, 2) not null default 0 check (total_price >= 0),
 	notes text,
 	created_at timestamptz not null default now(),
-	constraint bookings_valid_range check (end_at > start_at)
+	constraint bookings_valid_range check (end_at >= start_at)
 );
 
 create table if not exists public.booking_items (
@@ -286,8 +286,11 @@ as $$
 		join public.bookings b on b.id = bi.booking_id
 		where bi.inventory_item_id is not null
 			and b.status in ('pending', 'confirmed')
-			and b.start_at < p_end_at
-			and b.end_at > p_start_at
+			and (
+				(b.start_at < p_end_at and b.end_at > p_start_at)
+				or (b.start_at = b.end_at and b.start_at >= p_start_at and b.start_at <= p_end_at)
+				or (p_start_at = p_end_at and p_start_at >= b.start_at and p_start_at <= b.end_at)
+			)
 		group by bi.inventory_item_id
 	),
 	reserved_from_packages as (
@@ -299,8 +302,11 @@ as $$
 		join public.package_items pi on pi.package_id = bi.package_id
 		where bi.package_id is not null
 			and b.status in ('pending', 'confirmed')
-			and b.start_at < p_end_at
-			and b.end_at > p_start_at
+			and (
+				(b.start_at < p_end_at and b.end_at > p_start_at)
+				or (b.start_at = b.end_at and b.start_at >= p_start_at and b.start_at <= p_end_at)
+				or (p_start_at = p_end_at and p_start_at >= b.start_at and p_start_at <= b.end_at)
+			)
 		group by pi.inventory_item_id
 	),
 	combined_reserved as (
@@ -373,8 +379,8 @@ declare
 	v_from_pkg_qty integer;
 	v_standalone_qty integer;
 begin
-	if p_start_at is null or p_end_at is null or p_end_at <= p_start_at then
-		raise exception 'Invalid date range: end_at must be after start_at';
+	if p_start_at is null or p_end_at is null or p_end_at < p_start_at then
+		raise exception 'Invalid date range: end_at must be on or after start_at';
 	end if;
 
 	if p_items is null or jsonb_typeof(p_items) <> 'array' or jsonb_array_length(p_items) = 0 then
