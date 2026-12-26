@@ -19,7 +19,7 @@ export const GET: RequestHandler = async ({ request }) => {
 		const { data, error } = await supabase
 			.from('bookings')
 			.select(
-				'id, start_at, end_at, status, pricing_tier_snapshot, discount_pct_snapshot, subtotal, discount_amount, total_price, notes, created_at, booking_items(id, item_name_snapshot, qty, unit_price_snapshot, line_total)'
+				'id, start_at, end_at, status, pricing_tier_snapshot, discount_pct_snapshot, subtotal, discount_amount, total_price, notes, created_at, booking_items(id, inventory_item_id, package_id, item_name_snapshot, qty, unit_price_snapshot, line_total)'
 			)
 			.order('created_at', { ascending: false })
 			.limit(25);

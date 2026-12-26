@@ -173,9 +173,7 @@
 	let selectedBookingId = $state<string | null>(null);
 	let selectedDayKey = $state<string | null>(null);
 
-	let isStaffOrAdmin = $derived.by(
-		() => profile?.role === 'admin' || profile?.role === 'staff'
-	);
+	let isAdmin = $derived.by(() => profile?.role === 'admin');
 
 	let profilesById = $derived.by(
 		() => new Map(profiles.map((p) => [p.id, p]))
@@ -366,7 +364,7 @@
 	}
 
 	async function loadCalendarData() {
-		if (!supabase || !isStaffOrAdmin) return;
+		if (!supabase || !isAdmin) return;
 		loadingData = true;
 		clearAlerts();
 		try {
@@ -454,8 +452,12 @@
 				if (data.session?.user) {
 					sessionUser = data.session.user;
 					await loadProfile(data.session.user.id);
-					if (profile?.role === 'admin' || profile?.role === 'staff') {
+					if (profile?.role === 'admin') {
 						await loadCalendarData();
+					} else {
+						bookings = [];
+						profiles = [];
+						closeDrawer();
 					}
 				}
 				authReady = true;
@@ -464,18 +466,27 @@
 			const { data: listener } = client.auth.onAuthStateChange((_event, session) => {
 				sessionUser = session?.user ?? null;
 				if (session?.user) {
-					void loadProfile(session.user.id).then(() => {
-						if (profile?.role === 'admin' || profile?.role === 'staff') {
-							void loadCalendarData();
-						}
-					});
+					authReady = false;
+					void loadProfile(session.user.id)
+						.then(() => {
+							if (profile?.role === 'admin') {
+								void loadCalendarData();
+							} else {
+								bookings = [];
+								profiles = [];
+								closeDrawer();
+							}
+						})
+						.finally(() => {
+							authReady = true;
+						});
 				} else {
 					profile = null;
 					bookings = [];
 					profiles = [];
 					closeDrawer();
+					authReady = true;
 				}
-				authReady = true;
 			});
 			unsubscribe = () => listener.subscription.unsubscribe();
 		} catch (err) {
@@ -516,9 +527,9 @@
 		<div class="card empty-state">Checking session…</div>
 	{:else if !sessionUser}
 		<div class="card auth-card">
-			<h2>Admin / Staff Sign In</h2>
+			<h2>Admin Sign In</h2>
 			<p class="muted">
-				Sign in with an account assigned the <code>admin</code> or <code>staff</code> role to view the bookings calendar.
+				Sign in with an account assigned the <code>admin</code> role to view the bookings calendar.
 			</p>
 
 			{#if authError}
@@ -539,15 +550,16 @@
 				</button>
 			</form>
 		</div>
-	{:else if !isStaffOrAdmin}
+	{:else if !isAdmin}
 		<div class="card auth-card">
 			<h2>Access Restricted</h2>
 			<p class="muted">
 				Signed in as <strong>{sessionUser.email}</strong> (role: <code>{profile?.role ?? 'customer'}</code>).
-				Admin or staff permissions are required to view all customer bookings.
+				Admin permissions are required to view all customer bookings.
 			</p>
 			<div class="row-gap">
 				<a class="btn btn-primary btn-link" href="/">Return to Booking Page</a>
+				<a class="btn btn-secondary btn-link" href="/admin">Admin Console</a>
 				<button class="btn btn-secondary" onclick={handleSignOut}>Sign out</button>
 			</div>
 		</div>

@@ -142,6 +142,8 @@ export interface BookingSummary {
 	created_at: string;
 	booking_items?: Array<{
 		id: string;
+		inventory_item_id?: string | null;
+		package_id?: string | null;
 		item_name_snapshot: string;
 		qty: number;
 		unit_price_snapshot: number;
