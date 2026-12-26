@@ -210,6 +210,59 @@
 		}
 	}
 
+	function addBackBookingQuantities(
+		rows: AvailabilityRow[],
+		bookingId: string | null
+	): AvailabilityRow[] {
+		if (!bookingId) return rows;
+		const booking = bookings.find((b) => b.id === bookingId);
+		if (!booking || (booking.status !== 'pending' && booking.status !== 'confirmed')) {
+			return rows;
+		}
+
+		const restoredByItemId = new Map<string, number>();
+		const pkgsById = new Map(packages.map((pkg) => [pkg.id, pkg]));
+
+		for (const bi of booking.booking_items ?? []) {
+			const qty = Math.max(0, Number(bi.qty) || 0);
+			if (qty === 0) continue;
+
+			if (bi.inventory_item_id) {
+				restoredByItemId.set(
+					bi.inventory_item_id,
+					(restoredByItemId.get(bi.inventory_item_id) ?? 0) + qty
+				);
+			} else if (bi.package_id) {
+				const pkg = pkgsById.get(bi.package_id);
+				for (const ref of pkg?.package_items ?? []) {
+					const compQty = qty * Math.max(0, Number(ref.qty) || 0);
+					if (compQty > 0) {
+						restoredByItemId.set(
+							ref.inventory_item_id,
+							(restoredByItemId.get(ref.inventory_item_id) ?? 0) + compQty
+						);
+					}
+				}
+			}
+		}
+
+		if (restoredByItemId.size === 0) return rows;
+
+		return rows.map((row) => {
+			const addBack = restoredByItemId.get(row.inventory_item_id) ?? 0;
+			if (addBack <= 0) return row;
+			const item = itemsById.get(row.inventory_item_id);
+			const maxRentable = item ? getRentableQty(item) : row.total_qty;
+			const nextReserved = Math.max(0, row.reserved_qty - addBack);
+			const nextAvailable = Math.min(maxRentable, row.available_qty + addBack);
+			return {
+				...row,
+				reserved_qty: nextReserved,
+				available_qty: nextAvailable
+			};
+		});
+	}
+
 	async function refreshAvailability() {
 		if (!supabase) return;
 		const range = getIsoRange();
@@ -218,13 +271,38 @@
 			return;
 		}
 
+		const excludeId = loadedBookingId;
+		if (excludeId) {
+			const { data, error } = await supabase.rpc('get_availability', {
+				p_start_at: range.startIso,
+				p_end_at: range.endIso,
+				p_exclude_booking_id: excludeId
+			});
+
+			if (!error && Array.isArray(data)) {
+				availabilityRows = data as AvailabilityRow[];
+				return;
+			}
+
+			const errMsg = error?.message?.toLowerCase() ?? '';
+			const isSignatureMismatch =
+				error?.code === 'PGRST202' ||
+				errMsg.includes('p_exclude_booking_id') ||
+				errMsg.includes('schema cache') ||
+				errMsg.includes('function');
+
+			if (!isSignatureMismatch) return;
+		}
+
 		const { data, error } = await supabase.rpc('get_availability', {
 			p_start_at: range.startIso,
 			p_end_at: range.endIso
 		});
 
 		if (!error && Array.isArray(data)) {
-			availabilityRows = data as AvailabilityRow[];
+			availabilityRows = excludeId
+				? addBackBookingQuantities(data as AvailabilityRow[], excludeId)
+				: (data as AvailabilityRow[]);
 		}
 	}
 
@@ -345,7 +423,7 @@
 		return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 	}
 
-	function loadBookingIntoQuote(booking: BookingSummary) {
+	async function loadBookingIntoQuote(booking: BookingSummary) {
 		bookingError = '';
 		bookingSuccess = '';
 		quoteError = '';
@@ -400,16 +478,17 @@
 		itemQuantities = nextItemQuantities;
 		loadedBookingId = booking.id;
 
+		await refreshAvailability();
+
 		if (missingNames.length > 0) {
-			loadedBookingNotice = `Loaded booking dates and available items. Skipped unavailable or inactive items: ${missingNames.join(', ')}.`;
+			loadedBookingNotice = `Loaded booking dates and active items. Skipped inactive or removed items: ${missingNames.join(', ')}.`;
 		} else if ((booking.booking_items ?? []).length === 0) {
 			loadedBookingNotice = 'Loaded booking dates. No line items were attached to this booking.';
 		} else {
-			loadedBookingNotice = 'Loaded booking into Quote Summary. Live pricing and availability updated.';
+			loadedBookingNotice = 'Loaded booking into Quote Summary (excluding its own reservation from availability). Live pricing updated.';
 		}
 
-		void refreshAvailability();
-		scheduleQuoteRefresh();
+		void fetchQuote();
 		quoteCardEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 	}
 
@@ -421,6 +500,9 @@
 		bookingError = '';
 		loadedBookingId = null;
 		loadedBookingNotice = '';
+		if (hasDateRange) {
+			void refreshAvailability();
+		}
 	}
 
 	async function handleAuthSubmit(event: SubmitEvent) {
@@ -463,6 +545,8 @@
 		accessToken = '';
 		profile = null;
 		bookings = [];
+		loadedBookingId = null;
+		loadedBookingNotice = '';
 		scheduleQuoteRefresh();
 	}
 
@@ -505,13 +589,15 @@
 				return;
 			}
 
-			bookingSuccess = `Booking confirmed (#${String(payload.id).slice(0, 8)}). Total: ${formatCurrency(
+			bookingSuccess = `Booking request submitted (#${String(payload.id).slice(0, 8)}) — pending admin confirmation. Total: ${formatCurrency(
 				payload.quote?.total_price ?? quote?.total_price ?? 0
 			)}.`;
 			itemQuantities = {};
 			packageQuantities = {};
 			notes = '';
 			quote = null;
+			loadedBookingId = null;
+			loadedBookingNotice = '';
 
 			await Promise.all([refreshAvailability(), loadProfileAndBookings(sessionUser.id, accessToken)]);
 		} catch (err) {
@@ -1051,7 +1137,7 @@
 						{#if bookingLoading}
 							Submitting Booking…
 						{:else if sessionUser}
-							Confirm Booking
+							Submit Booking Request
 						{:else}
 							Sign In to Book
 						{/if}
@@ -1829,6 +1915,11 @@
 		padding: 0.15rem 0.5rem;
 		border-radius: 999px;
 		background: var(--surface-muted);
+	}
+
+	.status-pending {
+		background: var(--warning-soft);
+		color: var(--warning);
 	}
 
 	.status-confirmed {
