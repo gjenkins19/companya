@@ -21,20 +21,7 @@
 		RequestedLineItem
 	} from '$lib/types';
 
-	function toLocalDateTimeInput(date: Date): string {
-		const pad = (n: number) => String(n).padStart(2, '0');
-		return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(
-			date.getHours()
-		)}:${pad(date.getMinutes())}`;
-	}
-
-	const defaultStart = new Date();
-	defaultStart.setDate(defaultStart.getDate() + 1);
-	defaultStart.setHours(9, 0, 0, 0);
-
-	const defaultEnd = new Date(defaultStart);
-	defaultEnd.setDate(defaultEnd.getDate() + 2);
-	defaultEnd.setHours(17, 0, 0, 0);
+	// Start and end dates begin blank until the customer chooses them.
 
 	let supabase = $state<SupabaseClient | null>(null);
 	let envError = $state('');
@@ -60,8 +47,8 @@
 	let bookings = $state<BookingSummary[]>([]);
 
 	// Booking form state
-	let startAtLocal = $state(toLocalDateTimeInput(defaultStart));
-	let endAtLocal = $state(toLocalDateTimeInput(defaultEnd));
+	let startAtLocal = $state('');
+	let endAtLocal = $state('');
 	let notes = $state('');
 	let itemQuantities = $state<Record<string, number>>({});
 	let packageQuantities = $state<Record<string, number>>({});
@@ -127,6 +114,27 @@
 	);
 
 	let totalSelectedCount = $derived(selectedPackageCount + selectedItemCount);
+	let hasDateRange = $derived(getIsoRange() !== null);
+
+	let visiblePackages = $derived(
+		hasDateRange
+			? packages.filter(
+					(pkg) =>
+						calculatePackageAvailability(pkg, availableByItemId) > 0 ||
+						(packageQuantities[pkg.id] ?? 0) > 0
+				)
+			: packages
+	);
+
+	let visibleItems = $derived(
+		hasDateRange
+			? inventoryItems.filter(
+					(item) =>
+						(availableByItemId.get(item.id) ?? getRentableQty(item)) > 0 ||
+						(itemQuantities[item.id] ?? 0) > 0
+				)
+			: inventoryItems
+	);
 
 	let currentTierName = $derived.by(() => profile?.pricing_tier?.name ?? 'Standard');
 	let currentTierDiscount = $derived.by(() => Number(profile?.pricing_tier?.discount_pct ?? 0));
@@ -135,13 +143,34 @@
 	);
 
 	function getIsoRange(): { startIso: string; endIso: string } | null {
+		if (!startAtLocal || !endAtLocal) return null;
 		const startMs = Date.parse(startAtLocal);
 		const endMs = Date.parse(endAtLocal);
-		if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs <= startMs) return null;
+		if (Number.isNaN(startMs) || Number.isNaN(endMs) || endMs < startMs) return null;
 		return {
 			startIso: new Date(startMs).toISOString(),
 			endIso: new Date(endMs).toISOString()
 		};
+	}
+
+	function handleStartAtChange() {
+		if (startAtLocal && (!endAtLocal || Date.parse(endAtLocal) < Date.parse(startAtLocal))) {
+			endAtLocal = startAtLocal;
+		}
+		scheduleQuoteRefresh();
+	}
+
+	function handleEndAtChange() {
+		if (endAtLocal && !startAtLocal) {
+			startAtLocal = endAtLocal;
+		} else if (
+			startAtLocal &&
+			endAtLocal &&
+			Date.parse(endAtLocal) < Date.parse(startAtLocal)
+		) {
+			endAtLocal = startAtLocal;
+		}
+		scheduleQuoteRefresh();
 	}
 
 	async function loadCatalog() {
@@ -181,7 +210,10 @@
 	async function refreshAvailability() {
 		if (!supabase) return;
 		const range = getIsoRange();
-		if (!range) return;
+		if (!range) {
+			availabilityRows = [];
+			return;
+		}
 
 		const { data, error } = await supabase.rpc('get_availability', {
 			p_start_at: range.startIso,
@@ -220,10 +252,14 @@
 
 	async function fetchQuote() {
 		quoteError = '';
+		if (!startAtLocal || !endAtLocal) {
+			quote = null;
+			return;
+		}
 		const range = getIsoRange();
 		if (!range) {
 			quote = null;
-			quoteError = 'End date/time must be after start date/time.';
+			quoteError = 'End date/time must be on or after start date/time.';
 			return;
 		}
 
@@ -257,7 +293,12 @@
 			quote = payload as QuoteResponse;
 		} catch (err) {
 			quote = null;
-			quoteError = err instanceof Error ? err.message : 'Network error calculating quote.';
+			quoteError =
+				err instanceof TypeError
+					? 'Could not reach the quote service. Please check your connection and try again.'
+					: err instanceof Error
+						? err.message
+						: 'Network error calculating quote.';
 		} finally {
 			quoteLoading = false;
 		}
@@ -433,7 +474,7 @@
 				sessionUser = session?.user ?? null;
 				accessToken = session?.access_token ?? '';
 				if (session?.user) {
-					void loadProfileAndBookings(session.user.id, session.access_token);
+					void loadProfileAndBookings(session.user.id, session.session?.access_token ?? session.access_token);
 				} else {
 					profile = null;
 					bookings = [];
@@ -510,7 +551,7 @@
 				id="start-at"
 				type="datetime-local"
 				bind:value={startAtLocal}
-				onchange={scheduleQuoteRefresh}
+				onchange={handleStartAtChange}
 			/>
 		</div>
 		<div class="field">
@@ -518,8 +559,9 @@
 			<input
 				id="end-at"
 				type="datetime-local"
+				min={startAtLocal || undefined}
 				bind:value={endAtLocal}
-				onchange={scheduleQuoteRefresh}
+				onchange={handleEndAtChange}
 			/>
 		</div>
 		<div class="date-bar-action">
@@ -541,11 +583,15 @@
 						<h2>Configured Packages</h2>
 						<span class="section-hint">Select one or more packages and combine with individual items below.</span>
 					</div>
-					{#if packages.length === 0}
-						<div class="card empty-state">No active packages configured yet.</div>
+					{#if visiblePackages.length === 0}
+						<div class="card empty-state">
+							{hasDateRange
+								? 'No packages available for the selected dates.'
+								: 'No active packages configured yet.'}
+						</div>
 					{:else}
 						<div class="grid">
-							{#each packages as pkg (pkg.id)}
+							{#each visiblePackages as pkg (pkg.id)}
 								{@const pricing = computePackageUnitPrice(pkg, itemsById)}
 								{@const totalAvailable = calculatePackageAvailability(pkg, availableByItemId)}
 								{@const additionalAvailable = calculatePackageAvailability(pkg, remainingByItemId)}
@@ -670,11 +716,15 @@
 						<h2>Individual Inventory Items</h2>
 						<span class="section-hint">Remaining counts reflect units already reserved by selected packages.</span>
 					</div>
-					{#if inventoryItems.length === 0}
-						<div class="card empty-state">No active inventory items found.</div>
+					{#if visibleItems.length === 0}
+						<div class="card empty-state">
+							{hasDateRange
+								? 'No inventory items available for the selected dates.'
+								: 'No active inventory items found.'}
+						</div>
 					{:else}
 						<div class="grid">
-							{#each inventoryItems as item (item.id)}
+							{#each visibleItems as item (item.id)}
 								{@const baselineAvail = availableByItemId.get(item.id) ?? getRentableQty(item)}
 								{@const fromPkgs = cartAllocation.fromPackages.get(item.id) ?? 0}
 								{@const remaining = remainingByItemId.get(item.id) ?? baselineAvail}
@@ -815,6 +865,8 @@
 						Select one or more packages and/or individual items to preview combined live
 						availability and your tier-adjusted quote.
 					</p>
+				{:else if !hasDateRange}
+					<p class="muted">Select start and end dates above to calculate your quote.</p>
 				{:else if quoteLoading}
 					<p class="muted">Calculating server-side quote…</p>
 				{:else if quote}
