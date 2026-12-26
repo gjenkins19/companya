@@ -1,10 +1,8 @@
-SET session_replication_role = replica;
 
 --
 -- PostgreSQL database dump
 --
 
--- \restrict hKapxKaMH7w8QUltC6WC5uwqGYxrc9PM87u4LdgQKgK6fjXz7EAL9OlVoarqf0W
 
 -- Dumped from database version 17.12
 -- Dumped by pg_dump version 17.12
@@ -12,7 +10,6 @@ SET session_replication_role = replica;
 SET statement_timeout = 0;
 SET lock_timeout = 0;
 SET idle_in_transaction_session_timeout = 0;
-SET transaction_timeout = 0;
 SET client_encoding = 'UTF8';
 SET standard_conforming_strings = on;
 SELECT pg_catalog.set_config('search_path', '', false);
@@ -41,7 +38,8 @@ INSERT INTO "public"."inventory_items" ("id", "sku", "name", "description", "tot
 	('ab35ab1c-a7e8-4dc8-97a6-2fc18aa7d08e', 'AV-PROJ-4K', '4K Laser Projector', '6,000-lumen laser projector with HDMI & SDI inputs.', 6, 0, NULL, NULL, 175.00, NULL, NULL, true, '2026-12-25 21:16:07.208511+00'),
 	('82233cf3-4131-4fe7-a7b6-99d6aeb9366f', 'AV-SCRN-120', '120" Fast-Fold Screen', 'Portable front/rear projection screen with frame kit.', 4, 0, NULL, NULL, 85.00, NULL, NULL, true, '2026-12-25 21:16:07.208511+00'),
 	('b88cac20-cda2-4a95-baf1-df674e2bd858', 'LGT-LED-BAR', 'LED Uplight Bar', 'RGBWA+UV battery-powered wireless uplight.', 16, 0, NULL, NULL, 25.00, NULL, NULL, true, '2026-12-25 21:16:07.208511+00'),
-	('5fa4d3a7-6942-46f4-bb8a-f9569fb5c280', 'PWR-DIST-20', '20A Power Distribution Box', 'Portable event power distro with surge protection.', 10, 0, NULL, NULL, 40.00, NULL, NULL, true, '2026-12-25 21:16:07.208511+00');
+	('5fa4d3a7-6942-46f4-bb8a-f9569fb5c280', 'PWR-DIST-20', '20A Power Distribution Box', 'Portable event power distro with surge protection.', 10, 0, NULL, NULL, 40.00, NULL, NULL, true, '2026-12-25 21:16:07.208511+00')
+ON CONFLICT DO NOTHING;
 
 
 --
@@ -128,7 +126,8 @@ INSERT INTO "public"."inventory_units" ("id", "inventory_item_id", "asset_tag", 
 	('2ddc25d7-653c-4696-b388-0048273ce49d', '5fa4d3a7-6942-46f4-bb8a-f9569fb5c280', 'PWR-DIST-20-007', NULL, 'PWR-DIST-20-007', 'available', NULL, NULL, '2026-12-25 21:16:07.208511+00', '2026-12-25 21:16:07.208511+00'),
 	('904436f5-118c-4788-932e-ffa7c95191a3', '5fa4d3a7-6942-46f4-bb8a-f9569fb5c280', 'PWR-DIST-20-008', NULL, 'PWR-DIST-20-008', 'available', NULL, NULL, '2026-12-25 21:16:07.208511+00', '2026-12-25 21:16:07.208511+00'),
 	('0339cd36-388a-4b02-88cc-426991bc0b88', '5fa4d3a7-6942-46f4-bb8a-f9569fb5c280', 'PWR-DIST-20-009', NULL, 'PWR-DIST-20-009', 'available', NULL, NULL, '2026-12-25 21:16:07.208511+00', '2026-12-25 21:16:07.208511+00'),
-	('e64175fa-ee0b-48f3-aa61-ae7d10474993', '5fa4d3a7-6942-46f4-bb8a-f9569fb5c280', 'PWR-DIST-20-010', NULL, 'PWR-DIST-20-010', 'available', NULL, NULL, '2026-12-25 21:16:07.208511+00', '2026-12-25 21:16:07.208511+00');
+	('e64175fa-ee0b-48f3-aa61-ae7d10474993', '5fa4d3a7-6942-46f4-bb8a-f9569fb5c280', 'PWR-DIST-20-010', NULL, 'PWR-DIST-20-010', 'available', NULL, NULL, '2026-12-25 21:16:07.208511+00', '2026-12-25 21:16:07.208511+00')
+ON CONFLICT DO NOTHING;
 
 
 --
@@ -139,7 +138,8 @@ INSERT INTO "public"."packages" ("id", "sku", "name", "description", "fixed_pric
 	('aa29eec2-e8f4-4199-acca-526ec0c299d2', 'PKG-CONF-START', 'Conference Room Starter', '4K projector, 120" screen, 2 PA speakers, and dual wireless mic kit.', NULL, 12.00, NULL, NULL, true, '2026-12-25 21:16:07.208511+00'),
 	('f2bcdf96-e9cd-4d34-a9a8-19ecc162f812', 'PKG-KEYNOTE', 'Keynote Stage Bundle', 'Flat-rate stage package with projection, sound, power, and accent lighting.', 475.00, 0.00, NULL, NULL, true, '2026-12-25 21:16:07.208511+00'),
 	('4b130bc2-1f6f-49ed-96ab-cdf55fb676c2', 'PKG-LGT-AMB', 'Ambient Lighting Kit', 'Set of 4 battery-powered wireless LED uplight bars with power distro.', NULL, 15.00, NULL, NULL, true, '2026-12-25 21:16:07.208511+00'),
-	('2c0afcca-2255-4fa3-9e0e-e24be3db8358', 'PKG-AUD-100', 'Audio System for 100 People', 'DJ Audio System for 50~100 People', NULL, 10.00, NULL, NULL, true, '2026-12-25 21:19:02.186544+00');
+	('2c0afcca-2255-4fa3-9e0e-e24be3db8358', 'PKG-AUD-100', 'Audio System for 100 People', 'DJ Audio System for 50~100 People', NULL, 10.00, NULL, NULL, true, '2026-12-25 21:19:02.186544+00')
+ON CONFLICT DO NOTHING;
 
 
 --
@@ -161,7 +161,8 @@ INSERT INTO "public"."package_items" ("package_id", "inventory_item_id", "qty") 
 	('4b130bc2-1f6f-49ed-96ab-cdf55fb676c2', '5fa4d3a7-6942-46f4-bb8a-f9569fb5c280', 1),
 	('2c0afcca-2255-4fa3-9e0e-e24be3db8358', '235d6ed4-6559-467c-8f41-809a64c0101f', 1),
 	('2c0afcca-2255-4fa3-9e0e-e24be3db8358', '49f0aed3-5425-4b60-bf73-44f5b894320e', 2),
-	('2c0afcca-2255-4fa3-9e0e-e24be3db8358', '86a37dab-48f4-4169-8c00-873a71c77f41', 1);
+	('2c0afcca-2255-4fa3-9e0e-e24be3db8358', '86a37dab-48f4-4169-8c00-873a71c77f41', 1)
+ON CONFLICT DO NOTHING;
 
 
 --
@@ -171,13 +172,13 @@ INSERT INTO "public"."package_items" ("package_id", "inventory_item_id", "qty") 
 INSERT INTO "public"."pricing_tiers" ("id", "name", "discount_pct", "description", "created_at") VALUES
 	('48e656be-d895-45c7-8237-0e9174801123', 'Standard', 0.00, 'Default retail pricing for standard bookings.', '2026-12-25 21:16:07.208511+00'),
 	('53d8f724-9f41-4cb7-9018-0396fd07d0e5', 'Partner', 10.00, 'Preferred rate for repeat commercial partners.', '2026-12-25 21:16:07.208511+00'),
-	('40fe55ea-3719-4c7e-b555-6ec300400eba', 'Enterprise', 20.00, 'Volume agreement pricing for enterprise accounts.', '2026-12-25 21:16:07.208511+00');
+	('40fe55ea-3719-4c7e-b555-6ec300400eba', 'Enterprise', 20.00, 'Volume agreement pricing for enterprise accounts.', '2026-12-25 21:16:07.208511+00')
+ON CONFLICT DO NOTHING;
 
 
 --
 -- PostgreSQL database dump complete
 --
 
--- \unrestrict hKapxKaMH7w8QUltC6WC5uwqGYxrc9PM87u4LdgQKgK6fjXz7EAL9OlVoarqf0W
 
 RESET ALL;
