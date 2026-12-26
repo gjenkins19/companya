@@ -121,7 +121,7 @@ create table if not exists public.booking_items (
 
 create index if not exists idx_bookings_range_status
 	on public.bookings (start_at, end_at)
-	where status in ('pending', 'confirmed');
+	where status = 'confirmed';
 
 create index if not exists idx_bookings_user_id on public.bookings (user_id);
 create index if not exists idx_booking_items_booking_id on public.booking_items (booking_id);
@@ -287,7 +287,7 @@ as $$
 		from public.booking_items bi
 		join public.bookings b on b.id = bi.booking_id
 		where bi.inventory_item_id is not null
-			and b.status in ('pending', 'confirmed')
+			and b.status = 'confirmed'
 			and (p_exclude_booking_id is null or b.id <> p_exclude_booking_id)
 			and (
 				(b.start_at < p_end_at and b.end_at > p_start_at)
@@ -304,7 +304,7 @@ as $$
 		join public.bookings b on b.id = bi.booking_id
 		join public.package_items pi on pi.package_id = bi.package_id
 		where bi.package_id is not null
-			and b.status in ('pending', 'confirmed')
+			and b.status = 'confirmed'
 			and (p_exclude_booking_id is null or b.id <> p_exclude_booking_id)
 			and (
 				(b.start_at < p_end_at and b.end_at > p_start_at)
@@ -342,11 +342,13 @@ $$;
 --   { "type": "package", "id": "<package_uuid>", "qty": 1 },
 --   { "type": "item", "id": "<inventory_item_uuid>", "qty": 2 }
 -- ]
+drop function if exists public.compute_quote(timestamptz, timestamptz, jsonb, uuid);
 create or replace function public.compute_quote(
 	p_start_at timestamptz,
 	p_end_at timestamptz,
 	p_items jsonb,
-	p_user_id uuid default auth.uid()
+	p_user_id uuid default auth.uid(),
+	p_exclude_booking_id uuid default null
 )
 returns jsonb
 language plpgsql
@@ -536,7 +538,7 @@ begin
 
 		select *
 		into v_avail
-		from public.get_availability(p_start_at, p_end_at)
+		from public.get_availability(p_start_at, p_end_at, p_exclude_booking_id)
 		where inventory_item_id = v_req_key::uuid;
 
 		if not found then
@@ -694,6 +696,256 @@ begin
 		'id', v_booking_id,
 		'status', 'pending',
 		'quote', v_quote
+	);
+end;
+$$;
+
+create or replace function public.update_booking_atomic(
+	p_booking_id uuid,
+	p_start_at timestamptz,
+	p_end_at timestamptz,
+	p_items jsonb,
+	p_notes text default null,
+	p_user_id uuid default auth.uid()
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+	v_actor uuid;
+	v_booking record;
+	v_quote jsonb;
+	v_line jsonb;
+begin
+	if auth.role() = 'service_role' then
+		v_actor := p_user_id;
+	else
+		v_actor := auth.uid();
+	end if;
+
+	if v_actor is null then
+		raise exception 'Authentication required to update a booking';
+	end if;
+
+	perform pg_advisory_xact_lock(hashtext('companya_booking_lock'));
+
+	select *
+	into v_booking
+	from public.bookings
+	where id = p_booking_id
+	for update;
+
+	if not found then
+		raise exception 'Booking not found';
+	end if;
+
+	if v_booking.user_id <> v_actor then
+		raise exception 'Not authorized to update this booking';
+	end if;
+
+	if v_booking.status in ('cancelled', 'completed') then
+		raise exception 'Cancelled or completed bookings cannot be updated';
+	end if;
+
+	perform id
+	from public.inventory_items
+	where active = true
+	order by id
+	for update;
+
+	v_quote := public.compute_quote(p_start_at, p_end_at, p_items, v_actor, p_booking_id);
+
+	if coalesce((v_quote ->> 'availability_ok')::boolean, false) is false then
+		raise exception 'Insufficient inventory for selected dates: %', v_quote -> 'shortages';
+	end if;
+
+	update public.bookings
+	set
+		start_at = p_start_at,
+		end_at = p_end_at,
+		status = 'pending',
+		pricing_tier_snapshot = v_quote ->> 'pricing_tier',
+		discount_pct_snapshot = (v_quote ->> 'discount_pct')::numeric(5, 2),
+		subtotal = (v_quote ->> 'subtotal')::numeric(12, 2),
+		discount_amount = (v_quote ->> 'discount_amount')::numeric(12, 2),
+		total_price = (v_quote ->> 'total_price')::numeric(12, 2),
+		notes = p_notes
+	where id = p_booking_id;
+
+	delete from public.booking_items
+	where booking_id = p_booking_id;
+
+	for v_line in select * from jsonb_array_elements(v_quote -> 'line_items')
+	loop
+		insert into public.booking_items (
+			booking_id,
+			inventory_item_id,
+			package_id,
+			item_name_snapshot,
+			qty,
+			unit_price_snapshot,
+			line_total
+		)
+		values (
+			p_booking_id,
+			case when v_line ->> 'type' = 'item' then (v_line ->> 'id')::uuid else null end,
+			case when v_line ->> 'type' = 'package' then (v_line ->> 'id')::uuid else null end,
+			v_line ->> 'name',
+			(v_line ->> 'qty')::integer,
+			(v_line ->> 'unit_price')::numeric(10, 2),
+			(v_line ->> 'line_total')::numeric(12, 2)
+		);
+	end loop;
+
+	return jsonb_build_object(
+		'id', p_booking_id,
+		'status', 'pending',
+		'quote', v_quote
+	);
+end;
+$$;
+
+create or replace function public.cancel_booking(
+	p_booking_id uuid
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+	v_actor uuid;
+	v_booking record;
+begin
+	v_actor := auth.uid();
+
+	if v_actor is null and auth.role() <> 'service_role' then
+		raise exception 'Authentication required to cancel a booking';
+	end if;
+
+	select *
+	into v_booking
+	from public.bookings
+	where id = p_booking_id
+	for update;
+
+	if not found then
+		raise exception 'Booking not found';
+	end if;
+
+	if auth.role() <> 'service_role' and v_booking.user_id <> v_actor and not public.is_staff_or_admin() then
+		raise exception 'Not authorized to cancel this booking';
+	end if;
+
+	if v_booking.status = 'completed' then
+		raise exception 'Completed bookings cannot be cancelled';
+	end if;
+
+	update public.bookings
+	set status = 'cancelled'
+	where id = p_booking_id;
+
+	return jsonb_build_object(
+		'id', p_booking_id,
+		'status', 'cancelled'
+	);
+end;
+$$;
+
+create or replace function public.confirm_booking_atomic(
+	p_booking_id uuid
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+	v_booking record;
+	v_req record;
+	v_avail record;
+	v_shortages jsonb := '[]'::jsonb;
+begin
+	if auth.role() <> 'service_role' and not public.is_staff_or_admin() then
+		raise exception 'Not authorized to confirm bookings';
+	end if;
+
+	perform pg_advisory_xact_lock(hashtext('companya_booking_lock'));
+
+	select *
+	into v_booking
+	from public.bookings
+	where id = p_booking_id
+	for update;
+
+	if not found then
+		raise exception 'Booking not found';
+	end if;
+
+	if v_booking.status = 'confirmed' then
+		return jsonb_build_object('id', p_booking_id, 'status', 'confirmed');
+	end if;
+
+	perform id
+	from public.inventory_items
+	where active = true
+	order by id
+	for update;
+
+	for v_req in
+		with demand as (
+			select bi.inventory_item_id, bi.qty
+			from public.booking_items bi
+			where bi.booking_id = p_booking_id
+				and bi.inventory_item_id is not null
+			union all
+			select pi.inventory_item_id, (bi.qty * pi.qty)::integer as qty
+			from public.booking_items bi
+			join public.package_items pi on pi.package_id = bi.package_id
+			where bi.booking_id = p_booking_id
+				and bi.package_id is not null
+		)
+		select
+			d.inventory_item_id,
+			sum(d.qty)::integer as requested_qty
+		from demand d
+		group by d.inventory_item_id
+	loop
+		select *
+		into v_avail
+		from public.get_availability(v_booking.start_at, v_booking.end_at, p_booking_id)
+		where inventory_item_id = v_req.inventory_item_id;
+
+		if not found then
+			v_shortages := v_shortages || jsonb_build_object(
+				'inventory_item_id', v_req.inventory_item_id,
+				'name', 'Unavailable item',
+				'requested_qty', v_req.requested_qty,
+				'available_qty', 0
+			);
+		elsif v_req.requested_qty > v_avail.available_qty then
+			v_shortages := v_shortages || jsonb_build_object(
+				'inventory_item_id', v_avail.inventory_item_id,
+				'name', v_avail.name,
+				'requested_qty', v_req.requested_qty,
+				'available_qty', v_avail.available_qty
+			);
+		end if;
+	end loop;
+
+	if jsonb_array_length(v_shortages) > 0 then
+		raise exception 'Insufficient inventory to confirm booking: %', v_shortages;
+	end if;
+
+	update public.bookings
+	set status = 'confirmed'
+	where id = p_booking_id;
+
+	return jsonb_build_object(
+		'id', p_booking_id,
+		'status', 'confirmed'
 	);
 end;
 $$;
@@ -863,8 +1115,11 @@ create policy "booking_items_insert_own"
 -- Function execution privileges
 grant execute on function public.is_staff_or_admin() to authenticated;
 grant execute on function public.get_availability(timestamptz, timestamptz, uuid) to anon, authenticated;
-grant execute on function public.compute_quote(timestamptz, timestamptz, jsonb, uuid) to anon, authenticated;
+grant execute on function public.compute_quote(timestamptz, timestamptz, jsonb, uuid, uuid) to anon, authenticated;
 grant execute on function public.create_booking_atomic(timestamptz, timestamptz, jsonb, text, uuid) to authenticated, service_role;
+grant execute on function public.update_booking_atomic(uuid, timestamptz, timestamptz, jsonb, text, uuid) to authenticated, service_role;
+grant execute on function public.cancel_booking(uuid) to authenticated, service_role;
+grant execute on function public.confirm_booking_atomic(uuid) to authenticated, service_role;
 
 -- ---------------------------------------------------------------------------
 -- 6. Storage Bucket & Policies (catalog-media)
