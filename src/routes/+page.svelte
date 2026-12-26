@@ -474,7 +474,7 @@
 				sessionUser = session?.user ?? null;
 				accessToken = session?.access_token ?? '';
 				if (session?.user) {
-					void loadProfileAndBookings(session.user.id, session.session?.access_token ?? session.access_token);
+					void loadProfileAndBookings(session.user.id, session.access_token);
 				} else {
 					profile = null;
 					bookings = [];
