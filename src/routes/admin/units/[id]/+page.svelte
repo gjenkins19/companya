@@ -226,7 +226,12 @@
 
 <div class="page">
 	<header class="topbar no-print">
-		<a class="back-link" href="/admin/units">← All Units &amp; QR Labels</a>
+		<div class="topbar-left">
+			<a class="brand-link" href="/" aria-label="Company A home">
+				<img class="brand-logo" src="/companya.png" alt="Company A" />
+			</a>
+			<a class="back-link" href="/admin/units">← All Units &amp; QR Labels</a>
+		</div>
 		{#if sessionUser}
 			<button class="btn btn-secondary btn-sm" onclick={handleSignOut}>Sign out</button>
 		{/if}
@@ -376,6 +381,29 @@
 		align-items: center;
 		justify-content: space-between;
 		gap: 0.75rem;
+	}
+
+	.topbar-left {
+		display: flex;
+		align-items: center;
+		gap: 0.85rem;
+		flex-wrap: wrap;
+	}
+
+	.brand-link {
+		display: inline-flex;
+		align-items: center;
+		text-decoration: none;
+		flex-shrink: 0;
+	}
+
+	.brand-logo {
+		height: 36px;
+		width: auto;
+		max-width: 100%;
+		object-fit: contain;
+		display: block;
+		mix-blend-mode: multiply;
 	}
 
 	.back-link {

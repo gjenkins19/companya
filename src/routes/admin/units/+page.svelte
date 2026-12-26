@@ -375,11 +375,11 @@
 <div class="page">
 	<header class="topbar no-print">
 		<div class="brand">
-			<div class="brand-mark">A</div>
-			<div>
-				<h1>Company A, LLC</h1>
-				<p class="subtitle">Serialized Units &amp; QR Labels</p>
-			</div>
+			<a class="brand-link" href="/" aria-label="Company A home">
+				<img class="brand-logo" src="/companya.png" alt="Company A" />
+			</a>
+			<span class="brand-divider" aria-hidden="true"></span>
+			<p class="subtitle">Serialized Units &amp; QR Labels</p>
 		</div>
 
 		<div class="actions">
@@ -660,22 +660,27 @@
 		gap: 0.75rem;
 	}
 
-	.brand-mark {
-		width: 42px;
-		height: 42px;
-		border-radius: 10px;
-		background: var(--primary);
-		color: #fff;
-		display: grid;
-		place-items: center;
-		font-weight: 800;
-		font-size: 1.25rem;
+	.brand-link {
+		display: inline-flex;
+		align-items: center;
+		text-decoration: none;
+		flex-shrink: 0;
 	}
 
-	.brand h1 {
-		margin: 0;
-		font-size: 1.35rem;
-		line-height: 1.2;
+	.brand-logo {
+		height: 42px;
+		width: auto;
+		max-width: 100%;
+		object-fit: contain;
+		display: block;
+		mix-blend-mode: multiply;
+	}
+
+	.brand-divider {
+		width: 1px;
+		height: 24px;
+		background: var(--border);
+		flex-shrink: 0;
 	}
 
 	.subtitle {
