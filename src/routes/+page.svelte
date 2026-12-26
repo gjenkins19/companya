@@ -76,6 +76,9 @@
 	let bookingLoading = $state(false);
 	let bookingError = $state('');
 	let bookingSuccess = $state('');
+	let loadedBookingId = $state<string | null>(null);
+	let loadedBookingNotice = $state('');
+	let quoteCardEl = $state<HTMLDivElement | null>(null);
 
 	let quoteTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -335,12 +338,89 @@
 		scheduleQuoteRefresh();
 	}
 
+	function toLocalDateTimeInput(iso: string): string {
+		const d = new Date(iso);
+		if (Number.isNaN(d.getTime())) return '';
+		const pad = (n: number) => String(n).padStart(2, '0');
+		return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+	}
+
+	function loadBookingIntoQuote(booking: BookingSummary) {
+		bookingError = '';
+		bookingSuccess = '';
+		quoteError = '';
+		loadedBookingNotice = '';
+
+		startAtLocal = toLocalDateTimeInput(booking.start_at);
+		endAtLocal = toLocalDateTimeInput(booking.end_at);
+		notes = booking.notes ?? '';
+
+		const nextPackageQuantities: Record<string, number> = {};
+		const nextItemQuantities: Record<string, number> = {};
+		const missingNames: string[] = [];
+
+		const activePackagesById = new Map(packages.map((pkg) => [pkg.id, pkg]));
+		const activePackagesByName = new Map(packages.map((pkg) => [pkg.name.toLowerCase(), pkg]));
+		const activeItemsById = new Map(inventoryItems.map((item) => [item.id, item]));
+		const activeItemsByName = new Map(inventoryItems.map((item) => [item.name.toLowerCase(), item]));
+
+		for (const bi of booking.booking_items ?? []) {
+			const qty = Math.max(0, Number(bi.qty) || 0);
+			if (qty === 0) continue;
+			const nameKey = bi.item_name_snapshot.trim().toLowerCase();
+
+			if (bi.package_id) {
+				if (activePackagesById.has(bi.package_id)) {
+					nextPackageQuantities[bi.package_id] = (nextPackageQuantities[bi.package_id] ?? 0) + qty;
+				} else {
+					missingNames.push(bi.item_name_snapshot);
+				}
+			} else if (bi.inventory_item_id) {
+				if (activeItemsById.has(bi.inventory_item_id)) {
+					nextItemQuantities[bi.inventory_item_id] =
+						(nextItemQuantities[bi.inventory_item_id] ?? 0) + qty;
+				} else {
+					missingNames.push(bi.item_name_snapshot);
+				}
+			} else {
+				const matchedPkg = activePackagesByName.get(nameKey);
+				const matchedItem = activeItemsByName.get(nameKey);
+				if (matchedPkg) {
+					nextPackageQuantities[matchedPkg.id] =
+						(nextPackageQuantities[matchedPkg.id] ?? 0) + qty;
+				} else if (matchedItem) {
+					nextItemQuantities[matchedItem.id] = (nextItemQuantities[matchedItem.id] ?? 0) + qty;
+				} else {
+					missingNames.push(bi.item_name_snapshot);
+				}
+			}
+		}
+
+		packageQuantities = nextPackageQuantities;
+		itemQuantities = nextItemQuantities;
+		loadedBookingId = booking.id;
+
+		if (missingNames.length > 0) {
+			loadedBookingNotice = `Loaded booking dates and available items. Skipped unavailable or inactive items: ${missingNames.join(', ')}.`;
+		} else if ((booking.booking_items ?? []).length === 0) {
+			loadedBookingNotice = 'Loaded booking dates. No line items were attached to this booking.';
+		} else {
+			loadedBookingNotice = 'Loaded booking into Quote Summary. Live pricing and availability updated.';
+		}
+
+		void refreshAvailability();
+		scheduleQuoteRefresh();
+		quoteCardEl?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+	}
+
 	function clearSelection() {
 		itemQuantities = {};
 		packageQuantities = {};
 		quote = null;
 		quoteError = '';
 		bookingError = '';
+		loadedBookingId = null;
+		loadedBookingNotice = '';
 	}
 
 	async function handleAuthSubmit(event: SubmitEvent) {
@@ -831,7 +911,7 @@
 		</div>
 
 		<aside class="sidebar">
-			<div class="card quote-card">
+			<div class="card quote-card" bind:this={quoteCardEl}>
 				<div class="quote-head">
 					<h2>Quote Summary</h2>
 					{#if totalSelectedCount > 0}
@@ -846,6 +926,10 @@
 						{selectedPackageCount} package{selectedPackageCount === 1 ? '' : 's'}
 						• {selectedItemCount} individual item{selectedItemCount === 1 ? '' : 's'}
 					</p>
+				{/if}
+
+				{#if loadedBookingNotice}
+					<div class="alert alert-info">{loadedBookingNotice}</div>
 				{/if}
 
 				{#if bookingSuccess}
@@ -981,18 +1065,26 @@
 					{#if bookings.length === 0}
 						<p class="muted">You have no bookings yet.</p>
 					{:else}
+						<p class="booking-history-hint muted">Select a booking to load it into Quote Summary.</p>
 						<ul class="booking-history">
 							{#each bookings as booking (booking.id)}
 								<li>
-									<div class="booking-head">
-										<span class="status status-{booking.status}">{booking.status}</span>
-										<strong>{formatCurrency(Number(booking.total_price))}</strong>
-									</div>
-									<p class="booking-dates">{formatDateRange(booking.start_at, booking.end_at)}</p>
-									<small class="muted">
-										{booking.pricing_tier_snapshot} tier •
-										{booking.booking_items?.map((bi) => `${bi.qty}× ${bi.item_name_snapshot}`).join(', ') ?? ''}
-									</small>
+									<button
+										type="button"
+										class="booking-history-btn"
+										class:is-loaded={loadedBookingId === booking.id}
+										onclick={() => loadBookingIntoQuote(booking)}
+									>
+										<div class="booking-head">
+											<span class="status status-{booking.status}">{booking.status}</span>
+											<strong>{formatCurrency(Number(booking.total_price))}</strong>
+										</div>
+										<p class="booking-dates">{formatDateRange(booking.start_at, booking.end_at)}</p>
+										<small class="muted">
+											{booking.pricing_tier_snapshot} tier •
+											{booking.booking_items?.map((bi) => `${bi.qty}× ${bi.item_name_snapshot}`).join(', ') ?? ''}
+										</small>
+									</button>
 								</li>
 							{/each}
 						</ul>
@@ -1632,6 +1724,12 @@
 		margin-bottom: 0.85rem;
 	}
 
+	.alert-info {
+		background: #eff6ff;
+		color: #1e40af;
+		border: 1px solid #bfdbfe;
+	}
+
 	.alert-success {
 		background: var(--success-soft);
 		color: var(--success);
@@ -1673,9 +1771,42 @@
 		gap: 0.7rem;
 	}
 
+	.booking-history-hint {
+		margin: 0 0 0.55rem;
+		font-size: 0.78rem;
+	}
+
 	.booking-history li {
 		border-top: 1px solid var(--surface-muted);
-		padding-top: 0.6rem;
+		padding-top: 0.45rem;
+	}
+
+	.booking-history-btn {
+		width: 100%;
+		text-align: left;
+		background: transparent;
+		border: 1px solid transparent;
+		border-radius: 0.55rem;
+		padding: 0.45rem 0.5rem;
+		cursor: pointer;
+		font: inherit;
+		color: inherit;
+		transition: background-color 0.15s ease, border-color 0.15s ease;
+	}
+
+	.booking-history-btn:hover {
+		background: var(--surface-muted);
+		border-color: var(--border);
+	}
+
+	.booking-history-btn:focus-visible {
+		outline: 2px solid var(--accent, #2563eb);
+		outline-offset: 2px;
+	}
+
+	.booking-history-btn.is-loaded {
+		background: var(--surface-muted);
+		border-color: var(--accent, #2563eb);
 	}
 
 	.booking-head {
