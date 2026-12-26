@@ -3,6 +3,8 @@ import type { RequestHandler } from './$types';
 import { createSupabaseServerClient, extractBearerToken } from '$lib/supabaseServer';
 import { normalizeAndMergeLineItems } from '$lib/pricing';
 
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export const POST: RequestHandler = async ({ request }) => {
 	let body: Record<string, unknown>;
 	try {
@@ -14,6 +16,14 @@ export const POST: RequestHandler = async ({ request }) => {
 	const startAt = typeof body.start_at === 'string' ? body.start_at.trim() : '';
 	const endAt = typeof body.end_at === 'string' ? body.end_at.trim() : '';
 	const items = normalizeAndMergeLineItems(body.items);
+
+	const rawExcludeId =
+		typeof body.exclude_booking_id === 'string'
+			? body.exclude_booking_id.trim()
+			: typeof body.excludeBookingId === 'string'
+				? body.excludeBookingId.trim()
+				: '';
+	const requestedExcludeId = UUID_REGEX.test(rawExcludeId) ? rawExcludeId : null;
 
 	if (!startAt || !endAt || Number.isNaN(Date.parse(startAt)) || Number.isNaN(Date.parse(endAt))) {
 		return json({ error: 'Valid ISO start_at and end_at timestamps are required.' }, { status: 400 });
@@ -37,12 +47,54 @@ export const POST: RequestHandler = async ({ request }) => {
 			userId = userData.user?.id ?? null;
 		}
 
-		const { data, error } = await supabase.rpc('compute_quote', {
+		// Security check: only honor exclude_booking_id if authenticated and the caller
+		// owns the booking or is staff/admin (enforced by bookings_select_own_or_staff RLS).
+		let verifiedExcludeBookingId: string | null = null;
+		if (requestedExcludeId && userId) {
+			const { data: bookingRow } = await supabase
+				.from('bookings')
+				.select('id')
+				.eq('id', requestedExcludeId)
+				.maybeSingle();
+
+			if (bookingRow?.id) {
+				verifiedExcludeBookingId = bookingRow.id;
+			}
+		}
+
+		const rpcArgs: Record<string, unknown> = {
 			p_start_at: startAt,
 			p_end_at: endAt,
 			p_items: items,
 			p_user_id: userId
-		});
+		};
+
+		if (verifiedExcludeBookingId) {
+			rpcArgs.p_exclude_booking_id = verifiedExcludeBookingId;
+		}
+
+		let { data, error } = await supabase.rpc('compute_quote', rpcArgs);
+
+		// Graceful fallback if the live DB still has the 4-argument compute_quote signature.
+		if (error && verifiedExcludeBookingId) {
+			const errMsg = error.message?.toLowerCase() ?? '';
+			const isSignatureMismatch =
+				error.code === 'PGRST202' ||
+				errMsg.includes('p_exclude_booking_id') ||
+				errMsg.includes('schema cache') ||
+				errMsg.includes('function');
+
+			if (isSignatureMismatch) {
+				const retry = await supabase.rpc('compute_quote', {
+					p_start_at: startAt,
+					p_end_at: endAt,
+					p_items: items,
+					p_user_id: userId
+				});
+				data = retry.data;
+				error = retry.error;
+			}
+		}
 
 		if (error) {
 			return json({ error: error.message }, { status: 400 });
