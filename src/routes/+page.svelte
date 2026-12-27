@@ -3,53 +3,30 @@
 	import { goto } from '$app/navigation';
 	import type { SupabaseClient, User } from '@supabase/supabase-js';
 	import { getSupabaseBrowserClient } from '$lib/supabase';
-	import { sanitizeHttpUrl } from '$lib/url';
-	import type { InventoryItem, PackageRecord, Profile } from '$lib/types';
-
-	interface GalleryCard {
-		key: string;
-		kind: 'package' | 'item';
-		name: string;
-		prefix: string;
-		sku: string;
-		description: string | null;
-		imageUrl: string | null;
-	}
+	import type { Profile } from '$lib/types';
 
 	const SERVICES = [
 		{
-			tag: 'PA & Sound',
-			title: 'Live Sound & PA Systems',
-			body: 'Powered tops, subwoofers, monitors, and stands sized for outdoor festivals, corporate keynotes, and private venues across the Treasure Valley.'
+			tag: 'Live Events',
+			title: 'Live Audio Production',
+			body: 'Professional sound support for outdoor events, corporate gatherings, and private venues across the Treasure Valley.'
 		},
 		{
-			tag: 'Control',
-			title: 'Digital Mixing & Control',
-			body: 'Stagebox and rack-mounted digital consoles with tablet control for fast setup, clean routing, and reliable live soundchecks.'
+			tag: 'Technical Support',
+			title: 'Production Planning & Coordination',
+			body: 'Technical planning and on-site coordination to keep setup, transitions, and event-day operations running smoothly.'
 		},
 		{
-			tag: 'Bundles',
-			title: 'Event Packages & Turnkey Setup',
-			body: 'Pre-configured rental bundles that combine matched speakers, mixers, and stands with straightforward bundle pricing.'
+			tag: 'Event Support',
+			title: 'Turnkey Event Production',
+			body: 'Flexible production support tailored to your event scope, timeline, and venue requirements.'
 		},
 		{
 			tag: 'Logistics',
 			title: 'Fast Quoting & Delivery/Pickup',
-			body: 'Check live date availability, build an itemized quote online in minutes, and coordinate local Boise pickup or scheduled delivery.'
+			body: 'Check availability for your dates, request a quote online, and coordinate local Boise pickup or scheduled delivery.'
 		}
 	];
-
-	const PREFIX_LABELS: Record<string, string> = {
-		PKG: 'Package',
-		AUD: 'Audio',
-		LGT: 'Lighting',
-		VID: 'Video',
-		PWR: 'Power',
-		STG: 'Staging',
-		MIC: 'Microphones',
-		CAB: 'Cables',
-		GEN: 'General'
-	};
 
 	let supabase = $state<SupabaseClient | null>(null);
 	let envError = $state('');
@@ -65,63 +42,9 @@
 	let authLoading = $state(false);
 	let authError = $state('');
 
-	// Gallery state
-	let catalogLoading = $state(true);
-	let catalogError = $state('');
-	let items = $state<InventoryItem[]>([]);
-	let packages = $state<PackageRecord[]>([]);
-	let brokenImages = $state<Record<string, boolean>>({});
-
 	let isStaffOrAdmin = $derived.by(
 		() => profile?.role === 'admin' || profile?.role === 'staff'
 	);
-
-	function getSkuPrefix(sku: string | null | undefined, fallback = 'GEN'): string {
-		const cleaned = (sku ?? '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
-		if (cleaned.length >= 3) return cleaned.slice(0, 3);
-		if (cleaned.length > 0) return cleaned;
-		return fallback;
-	}
-
-	function getPrefixLabel(prefix: string): string {
-		return PREFIX_LABELS[prefix] ?? prefix;
-	}
-
-	function markImageBroken(key: string) {
-		if (!brokenImages[key]) {
-			brokenImages = { ...brokenImages, [key]: true };
-		}
-	}
-
-	let galleryCards = $derived.by<GalleryCard[]>(() => {
-		const pkgCards: GalleryCard[] = packages.map((pkg) => {
-			const prefix = pkg.sku ? getSkuPrefix(pkg.sku, 'PKG') : 'PKG';
-			return {
-				key: `pkg:${pkg.id}`,
-				kind: 'package',
-				name: pkg.name,
-				prefix,
-				sku: pkg.sku ?? 'PKG',
-				description: pkg.description,
-				imageUrl: sanitizeHttpUrl(pkg.image_url)
-			};
-		});
-
-		const itemCards: GalleryCard[] = items.map((item) => {
-			const prefix = getSkuPrefix(item.sku, 'GEN');
-			return {
-				key: `item:${item.id}`,
-				kind: 'item',
-				name: item.name,
-				prefix,
-				sku: item.sku,
-				description: item.description,
-				imageUrl: sanitizeHttpUrl(item.image_url)
-			};
-		});
-
-		return [...pkgCards, ...itemCards];
-	});
 
 	function openAuth(mode: 'signin' | 'signup') {
 		authError = '';
@@ -138,41 +61,6 @@
 			.maybeSingle();
 
 		profile = (data as Profile | null) ?? null;
-	}
-
-	async function loadGallery() {
-		if (!supabase) {
-			catalogLoading = false;
-			return;
-		}
-
-		catalogLoading = true;
-		catalogError = '';
-
-		try {
-			const [pkgRes, itemRes] = await Promise.all([
-				supabase
-					.from('packages')
-					.select('id, sku, name, description, fixed_price, discount_pct, active, image_url')
-					.eq('active', true)
-					.order('name', { ascending: true }),
-				supabase
-					.from('inventory_items')
-					.select('id, sku, name, description, total_qty, unit_price, active, image_url')
-					.eq('active', true)
-					.order('sku', { ascending: true })
-			]);
-
-			if (pkgRes.error) throw pkgRes.error;
-			if (itemRes.error) throw itemRes.error;
-
-			packages = (pkgRes.data ?? []) as unknown as PackageRecord[];
-			items = (itemRes.data ?? []) as unknown as InventoryItem[];
-		} catch (err) {
-			catalogError = err instanceof Error ? err.message : 'Unable to load equipment gallery.';
-		} finally {
-			catalogLoading = false;
-		}
 	}
 
 	async function handleAuthSubmit(event: SubmitEvent) {
@@ -250,10 +138,8 @@
 			});
 
 			unsubscribe = () => listener.subscription.unsubscribe();
-			void loadGallery();
 		} catch (err) {
 			envError = err instanceof Error ? err.message : 'Supabase is not configured.';
-			catalogLoading = false;
 		}
 
 		return () => {
@@ -298,13 +184,12 @@
 				<span class="eyebrow">Boise &amp; Treasure Valley</span>
 				<h1 id="hero-title">Pro-grade live audio &amp; event production rentals.</h1>
 				<p class="hero-lead">
-					Company A, LLC supplies dependable PA systems, digital mixing consoles, and turnkey event
-					packages—ready to quote online with live date availability.
+					Company A, LLC provides reliable event production support across Boise and the Treasure
+					Valley, with straightforward online quotes and live date availability.
 				</p>
 				<div class="hero-cta">
 					{#if sessionUser}
 						<a class="btn btn-accent btn-link" href="/bookings">Go to Bookings</a>
-						<a class="btn btn-secondary btn-link" href="#gear-gallery">Browse Gear</a>
 					{:else}
 						<button type="button" class="btn btn-accent" onclick={() => openAuth('signin')}>
 							Sign In / Sign Up
@@ -320,7 +205,7 @@
 				<div class="hero-meta">
 					<span>Live Availability</span>
 					<span>•</span>
-					<span>Turnkey Bundles</span>
+					<span>Event Production</span>
 					<span>•</span>
 					<span>Local Pickup &amp; Delivery</span>
 				</div>
@@ -343,66 +228,10 @@
 			</div>
 		</section>
 
-		<section id="gear-gallery" class="section" aria-labelledby="gallery-heading">
-			<div class="section-head row-head">
-				<div>
-					<h2 id="gallery-heading">Gear &amp; Event Packages</h2>
-					<p class="section-sub">
-						Active rental packages and individual equipment from our Boise inventory.
-					</p>
-				</div>
-				<a class="btn btn-secondary btn-link" href="/bookings">Check Dates &amp; Pricing →</a>
-			</div>
-
-			{#if catalogLoading}
-				<div class="card empty-state">Loading active gear and packages…</div>
-			{:else if catalogError}
-				<div class="alert alert-danger">{catalogError}</div>
-			{:else if galleryCards.length === 0}
-				<div class="card empty-state">
-					No active gear or event packages are listed yet. Visit the bookings page to check back soon.
-				</div>
-			{:else}
-				<div class="gallery-grid">
-					{#each galleryCards as card (card.key)}
-						<article class="card gallery-card">
-							<div class="gallery-media">
-								{#if card.imageUrl && !brokenImages[card.key]}
-									<img
-										src={card.imageUrl}
-										alt={card.name}
-										loading="lazy"
-										onerror={() => markImageBroken(card.key)}
-									/>
-								{:else}
-									<div class="media-fallback" aria-label={`${card.prefix} placeholder`}>
-										<span class="fallback-prefix">{card.prefix}</span>
-										<span class="fallback-label">{getPrefixLabel(card.prefix)}</span>
-									</div>
-								{/if}
-							</div>
-							<div class="gallery-body">
-								<div class="gallery-meta">
-									<span class="type-pill" class:is-pkg={card.kind === 'package'}>
-										{card.kind === 'package' ? 'Package' : getPrefixLabel(card.prefix)}
-									</span>
-									<span class="sku-label">{card.sku}</span>
-								</div>
-								<h3>{card.name}</h3>
-								{#if card.description}
-									<p class="gallery-desc">{card.description}</p>
-								{/if}
-							</div>
-						</article>
-					{/each}
-				</div>
-			{/if}
-		</section>
-
 		<section class="card cta-banner" aria-label="Get started">
 			<div>
 				<h2>Ready to lock in your dates?</h2>
-				<p>Select your event window to view real-time availability and tier-adjusted quotes.</p>
+				<p>Select your event dates to check availability and request a tailored quote.</p>
 			</div>
 			<div class="hero-cta">
 				{#if sessionUser}
@@ -684,14 +513,6 @@
 		margin-bottom: 1rem;
 	}
 
-	.row-head {
-		display: flex;
-		flex-wrap: wrap;
-		align-items: flex-end;
-		justify-content: space-between;
-		gap: 1rem;
-	}
-
 	.section-head h2 {
 		margin: 0 0 0.25rem;
 		font-size: 1.35rem;
@@ -735,112 +556,6 @@
 		margin: 0;
 		font-size: 0.89rem;
 		color: var(--text-muted);
-	}
-
-	.gallery-grid {
-		display: grid;
-		grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
-		gap: 1rem;
-	}
-
-	.gallery-card {
-		overflow: hidden;
-		display: flex;
-		flex-direction: column;
-	}
-
-	.gallery-media {
-		aspect-ratio: 16 / 10;
-		background: var(--surface-muted);
-		border-bottom: 1px solid var(--border);
-		overflow: hidden;
-		display: flex;
-		align-items: center;
-		justify-content: center;
-	}
-
-	.gallery-media img {
-		width: 100%;
-		height: 100%;
-		object-fit: cover;
-		display: block;
-	}
-
-	.media-fallback {
-		width: 100%;
-		height: 100%;
-		display: flex;
-		flex-direction: column;
-		align-items: center;
-		justify-content: center;
-		gap: 0.25rem;
-		background: linear-gradient(145deg, #f8fafc 0%, #eef1f5 100%);
-		color: var(--text-muted);
-	}
-
-	.fallback-prefix {
-		font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-		font-size: 1.35rem;
-		font-weight: 800;
-		letter-spacing: 0.08em;
-		color: var(--text);
-	}
-
-	.fallback-label {
-		font-size: 0.72rem;
-		font-weight: 600;
-		text-transform: uppercase;
-		letter-spacing: 0.05em;
-	}
-
-	.gallery-body {
-		padding: 0.95rem 1rem 1.05rem;
-		display: flex;
-		flex-direction: column;
-		gap: 0.35rem;
-	}
-
-	.gallery-meta {
-		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 0.5rem;
-	}
-
-	.type-pill {
-		font-size: 0.7rem;
-		font-weight: 700;
-		padding: 0.15rem 0.5rem;
-		border-radius: 999px;
-		background: var(--surface-muted);
-		color: var(--text-muted);
-	}
-
-	.type-pill.is-pkg {
-		background: var(--accent-orange-soft);
-		color: var(--accent-orange);
-	}
-
-	.sku-label {
-		font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-		font-size: 0.72rem;
-		color: var(--text-muted);
-	}
-
-	.gallery-body h3 {
-		margin: 0.1rem 0 0;
-		font-size: 0.98rem;
-		line-height: 1.3;
-	}
-
-	.gallery-desc {
-		margin: 0;
-		font-size: 0.84rem;
-		color: var(--text-muted);
-		display: -webkit-box;
-		-webkit-line-clamp: 3;
-		-webkit-box-orient: vertical;
-		overflow: hidden;
 	}
 
 	.cta-banner {
@@ -952,12 +667,6 @@
 	.alert-danger {
 		background: var(--danger-soft);
 		color: var(--danger);
-	}
-
-	.empty-state {
-		text-align: center;
-		color: var(--text-muted);
-		padding: 2rem;
 	}
 
 	.modal-backdrop {
