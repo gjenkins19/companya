@@ -11,6 +11,21 @@ export interface PricingTier {
 	description: string | null;
 }
 
+export interface SkuCategory {
+	code: string;
+	label: string;
+	sort_order: number;
+	created_at: string;
+}
+
+export interface SkuSubcategory {
+	category_code: string;
+	code: string;
+	label: string;
+	sort_order: number;
+	created_at: string;
+}
+
 export interface Profile {
 	id: string;
 	email: string | null;

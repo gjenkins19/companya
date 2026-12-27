@@ -11,6 +11,8 @@
 		PackageRecord,
 		PricingTier,
 		Profile,
+		SkuCategory,
+		SkuSubcategory,
 		UserRole
 	} from '$lib/types';
 
@@ -46,10 +48,16 @@
 	let pricingTiers = $state<PricingTier[]>([]);
 	let bookings = $state<AdminBookingRow[]>([]);
 	let profiles = $state<Profile[]>([]);
+	let skuCategories = $state<SkuCategory[]>([]);
+	let skuSubcategories = $state<SkuSubcategory[]>([]);
 
 	// Inventory form
 	let editingItemId = $state<string | null>(null);
 	let itemSku = $state('');
+	let itemSkuCategory = $state('');
+	let itemSkuSubcategory = $state('');
+	let itemSkuSuffix = $state('');
+	let itemSkuLegacy = $state(false);
 	let itemName = $state('');
 	let itemDescription = $state('');
 	let itemRetailPrice = $state('');
@@ -90,6 +98,9 @@
 	const USER_ROLES: UserRole[] = ['customer', 'staff', 'admin'];
 
 	let itemIsBroken = $derived.by(() => Number(itemBrokenQty || 0) > 0);
+	let itemSubcategories = $derived.by(() =>
+		skuSubcategories.filter((subcategory) => subcategory.category_code === itemSkuCategory)
+	);
 
 	let isStaffOrAdmin = $derived.by(
 		() => profile?.role === 'admin' || profile?.role === 'staff'
@@ -101,6 +112,18 @@
 
 	let profilesById = $derived.by(
 		() => new Map(profiles.map((p) => [p.id, p]))
+	);
+
+	let sortedInventoryItems = $derived.by(() =>
+		[...inventoryItems].sort((a, b) => {
+			const skuA = a.sku.toUpperCase().replace(/[^A-Z0-9]/g, '');
+			const skuB = b.sku.toUpperCase().replace(/[^A-Z0-9]/g, '');
+			return (
+				skuA.slice(0, 3).localeCompare(skuB.slice(0, 3)) ||
+				skuA.slice(3, 6).localeCompare(skuB.slice(3, 6)) ||
+				a.sku.localeCompare(b.sku, undefined, { sensitivity: 'base' })
+			);
+		})
 	);
 
 	let pkgContentsSum = $derived.by(() =>
@@ -254,7 +277,15 @@
 		loadingData = true;
 		clearAlerts();
 		try {
-			const [itemsRes, pkgRes, tiersRes, bookingsRes, profilesRes] = await Promise.all([
+			const [
+				itemsRes,
+				pkgRes,
+				tiersRes,
+				bookingsRes,
+				profilesRes,
+				skuCategoriesRes,
+				skuSubcategoriesRes
+			] = await Promise.all([
 				supabase
 					.from('inventory_items')
 					.select('id, sku, name, description, total_qty, broken_qty, issue_description, retail_price, unit_price, image_url, info_url, active')
@@ -279,7 +310,18 @@
 				supabase
 					.from('profiles')
 					.select('id, email, full_name, role, pricing_tier_id')
-					.order('email')
+					.order('email'),
+				supabase
+					.from('sku_categories')
+					.select('code, label, sort_order, created_at')
+					.order('sort_order')
+					.order('code'),
+				supabase
+					.from('sku_subcategories')
+					.select('category_code, code, label, sort_order, created_at')
+					.order('category_code')
+					.order('sort_order')
+					.order('code')
 			]);
 
 			if (itemsRes.error) throw itemsRes.error;
@@ -287,12 +329,24 @@
 			if (tiersRes.error) throw tiersRes.error;
 			if (bookingsRes.error) throw bookingsRes.error;
 			if (profilesRes.error) throw profilesRes.error;
+			if (skuCategoriesRes.error) throw skuCategoriesRes.error;
+			if (skuSubcategoriesRes.error) throw skuSubcategoriesRes.error;
 
 			inventoryItems = (itemsRes.data ?? []) as InventoryItem[];
 			packages = (pkgRes.data ?? []) as unknown as PackageRecord[];
 			pricingTiers = (tiersRes.data ?? []) as PricingTier[];
 			bookings = (bookingsRes.data ?? []) as AdminBookingRow[];
 			profiles = (profilesRes.data ?? []) as Profile[];
+			skuCategories = (skuCategoriesRes.data ?? []) as SkuCategory[];
+			skuSubcategories = (skuSubcategoriesRes.data ?? []) as SkuSubcategory[];
+
+			if (!editingItemId && !itemSkuCategory && skuCategories.length > 0) {
+				const defaultCategory = skuCategories[0];
+				itemSkuCategory = defaultCategory.code;
+				itemSkuSubcategory =
+					skuSubcategories.find((subcategory) => subcategory.category_code === defaultCategory.code)
+						?.code ?? '';
+			}
 
 			const nextDrafts: Record<string, { role: UserRole; pricing_tier_id: string }> = {};
 			for (const p of profiles) {
@@ -342,12 +396,58 @@
 		pricingTiers = [];
 		bookings = [];
 		profiles = [];
+		skuCategories = [];
+		skuSubcategories = [];
 	}
 
 	// ---------------- Inventory CRUD ----------------
+	function normalizeSkuSuffix(value: string): string {
+		return value
+			.trim()
+			.toUpperCase()
+			.replace(/[^A-Z0-9]+/g, '-')
+			.replace(/^-|-$/g, '');
+	}
+
+	function refreshItemSkuPreview() {
+		if (itemSkuLegacy) return;
+		const suffix = normalizeSkuSuffix(itemSkuSuffix);
+		itemSkuSuffix = suffix;
+		itemSku =
+			itemSkuCategory && itemSkuSubcategory && suffix
+				? `${itemSkuCategory}-${itemSkuSubcategory}-${suffix}`
+				: '';
+	}
+
+	function handleItemSkuCategoryChange(categoryCode: string) {
+		itemSkuCategory = categoryCode;
+		itemSkuSubcategory =
+			skuSubcategories.find((subcategory) => subcategory.category_code === categoryCode)?.code ?? '';
+		itemSkuLegacy = false;
+		refreshItemSkuPreview();
+	}
+
+	function handleItemSkuSubcategoryChange(subcategoryCode: string) {
+		itemSkuSubcategory = subcategoryCode;
+		itemSkuLegacy = false;
+		refreshItemSkuPreview();
+	}
+
+	function handleItemSkuSuffixInput(suffix: string) {
+		itemSkuSuffix = suffix;
+		itemSkuLegacy = false;
+		refreshItemSkuPreview();
+	}
+
 	function resetItemForm() {
 		editingItemId = null;
 		itemSku = '';
+		itemSkuCategory = skuCategories[0]?.code ?? '';
+		itemSkuSubcategory =
+			skuSubcategories.find((subcategory) => subcategory.category_code === itemSkuCategory)?.code ??
+			'';
+		itemSkuSuffix = '';
+		itemSkuLegacy = false;
 		itemName = '';
 		itemDescription = '';
 		itemRetailPrice = '';
@@ -363,7 +463,32 @@
 
 	function editItem(item: InventoryItem) {
 		editingItemId = item.id;
-		itemSku = item.sku;
+		const normalizedSku = item.sku.toUpperCase().replace(/[^A-Z0-9]/g, '');
+		const categoryCode = normalizedSku.slice(0, 3);
+		const subcategoryCode = normalizedSku.slice(3, 6);
+		const skuSegments = item.sku.toUpperCase().split(/[^A-Z0-9]+/).filter(Boolean);
+		const suffix =
+			skuSegments[0] === categoryCode && skuSegments[1] === subcategoryCode
+				? skuSegments.slice(2).join('-')
+				: normalizedSku.slice(6);
+		const hasCategory = skuCategories.some((category) => category.code === categoryCode);
+		const hasSubcategory = skuSubcategories.some(
+			(subcategory) =>
+				subcategory.category_code === categoryCode && subcategory.code === subcategoryCode
+		);
+		if (hasCategory && hasSubcategory && suffix) {
+			itemSkuCategory = categoryCode;
+			itemSkuSubcategory = subcategoryCode;
+			itemSkuSuffix = normalizeSkuSuffix(suffix);
+			itemSkuLegacy = false;
+			refreshItemSkuPreview();
+		} else {
+			itemSku = item.sku;
+			itemSkuCategory = '';
+			itemSkuSubcategory = '';
+			itemSkuSuffix = '';
+			itemSkuLegacy = true;
+		}
 		itemName = item.name;
 		itemDescription = item.description ?? '';
 		itemRetailPrice = item.retail_price !== null && item.retail_price !== undefined ? String(item.retail_price) : '';
@@ -436,6 +561,18 @@
 			const parsedBrokenQty = Math.max(0, Math.floor(Number(itemBrokenQty || 0)));
 			if (parsedBrokenQty > parsedTotalQty) {
 				throw new Error('Broken qty cannot exceed Total Qty.');
+			}
+			if (
+				!itemSkuLegacy &&
+				(!skuCategories.some((category) => category.code === itemSkuCategory) ||
+					!skuSubcategories.some(
+						(subcategory) =>
+							subcategory.category_code === itemSkuCategory &&
+							subcategory.code === itemSkuSubcategory
+					) ||
+					!itemSkuSuffix)
+			) {
+				throw new Error('Choose a category, sub-category, and valid item suffix.');
 			}
 
 			const cleanItemImage = itemImageUrl.trim() ? sanitizeHttpUrl(itemImageUrl) : null;
@@ -951,6 +1088,7 @@
 		<div class="actions">
 			<a class="btn btn-secondary btn-link" href="/admin/units">Units / QR</a>
 			<a class="btn btn-secondary btn-link" href="/admin/calendar">Calendar</a>
+			<a class="btn btn-secondary btn-link" href="/admin/skus">SKUs</a>
 			<a class="btn btn-secondary btn-link" href="/bookings">← Back to Booking</a>
 			{#if sessionUser}
 				<span class="role-badge">{profile?.role ?? 'customer'}</span>
@@ -1033,10 +1171,65 @@
 				<section class="card">
 					<h2>{editingItemId ? 'Edit Inventory Item' : 'Add Inventory Item'}</h2>
 					<form onsubmit={saveItem} class="stack">
-						<div class="field">
-							<label for="item-sku">SKU</label>
-							<input id="item-sku" required placeholder="AV-PROJ-4K" bind:value={itemSku} />
+						<div class="two-col">
+							<div class="field">
+								<label for="item-sku-category">Category</label>
+								<select
+									id="item-sku-category"
+									value={itemSkuCategory}
+									required={!itemSkuLegacy}
+									disabled={busy || skuCategories.length === 0}
+									onchange={(event) =>
+										handleItemSkuCategoryChange(event.currentTarget.value)}
+								>
+									<option value="">Select category</option>
+									{#each skuCategories as category (category.code)}
+										<option value={category.code}>{category.code} — {category.label}</option>
+									{/each}
+								</select>
+							</div>
+							<div class="field">
+								<label for="item-sku-subcategory">Sub-category</label>
+								<select
+									id="item-sku-subcategory"
+									value={itemSkuSubcategory}
+									required={!itemSkuLegacy}
+									disabled={busy || itemSubcategories.length === 0}
+									onchange={(event) =>
+										handleItemSkuSubcategoryChange(event.currentTarget.value)}
+								>
+									<option value="">Select sub-category</option>
+									{#each itemSubcategories as subcategory (subcategory.code)}
+										<option value={subcategory.code}>
+											{subcategory.code} — {subcategory.label}
+										</option>
+									{/each}
+								</select>
+							</div>
 						</div>
+						<div class="field">
+							<label for="item-sku-suffix">Item Suffix / Model</label>
+							<input
+								id="item-sku-suffix"
+								type="text"
+								placeholder="e.g. CP12"
+								pattern="[A-Za-z0-9]+(-[A-Za-z0-9]+)*"
+								required={!itemSkuLegacy}
+								value={itemSkuSuffix}
+								oninput={(event) => handleItemSkuSuffixInput(event.currentTarget.value)}
+							/>
+							<small class="muted">Use letters and numbers; hyphens are allowed between parts.</small>
+						</div>
+						<div class="sku-preview" aria-live="polite">
+							<strong>SKU Preview:</strong>
+							<code>{itemSku || 'Choose a category, sub-category, and suffix.'}</code>
+						</div>
+						{#if itemSkuLegacy}
+							<p class="muted">
+								This legacy SKU does not match the current category format. It will be preserved
+								unless you choose taxonomy values to convert it.
+							</p>
+						{/if}
 						<div class="field">
 							<label for="item-name">Name</label>
 							<input id="item-name" required placeholder="4K Laser Projector" bind:value={itemName} />
@@ -1149,7 +1342,7 @@
 								</tr>
 							</thead>
 							<tbody>
-								{#each inventoryItems as item (item.id)}
+								{#each sortedInventoryItems as item (item.id)}
 									<tr>
 										<td class="mono">{item.sku}</td>
 										<td>
@@ -1784,6 +1977,21 @@
 		display: grid;
 		grid-template-columns: 1fr 1fr;
 		gap: 0.65rem;
+	}
+
+	.sku-preview {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.5rem;
+		padding: 0.65rem 0.75rem;
+		border: 1px solid var(--border);
+		border-radius: 8px;
+		background: var(--surface-muted);
+	}
+
+	.sku-preview code {
+		font-weight: 700;
 	}
 
 	.field {

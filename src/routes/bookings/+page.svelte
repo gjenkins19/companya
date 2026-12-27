@@ -16,7 +16,9 @@
 		PackageRecord,
 		Profile,
 		QuoteResponse,
-		RequestedLineItem
+		RequestedLineItem,
+		SkuCategory,
+		SkuSubcategory
 	} from '$lib/types';
 	import BookingDateRange from '$lib/components/booking/BookingDateRange.svelte';
 	import CatalogCard from '$lib/components/booking/CatalogCard.svelte';
@@ -86,11 +88,15 @@
 	}
 
 	function getSkuGroupLabel(prefix: string): string {
-		return SKU_GROUP_LABELS[prefix] ?? prefix;
+		return skuCategoryLabelsByCode.get(prefix) ?? SKU_GROUP_LABELS[prefix] ?? prefix;
 	}
 
-	function getSubcategoryLabel(prefix: string): string {
-		return SUB_PREFIX_LABELS[prefix] ?? (prefix === 'GEN' ? 'General' : prefix);
+	function getSubcategoryLabel(categoryPrefix: string, prefix: string): string {
+		return (
+			skuSubcategoryLabelsByCode.get(`${categoryPrefix}:${prefix}`) ??
+			SUB_PREFIX_LABELS[prefix] ??
+			(prefix === 'GEN' ? 'General' : prefix)
+		);
 	}
 
 	function toLocalDateTimeInput(iso: string): string {
@@ -126,8 +132,22 @@
 	let catalogError = $state('');
 	let items = $state<InventoryItem[]>([]);
 	let packages = $state<PackageRecord[]>([]);
+	let skuCategories = $state<SkuCategory[]>([]);
+	let skuSubcategories = $state<SkuSubcategory[]>([]);
 	let availabilityRows = $state<AvailabilityRow[]>([]);
 	let bookings = $state<BookingSummary[]>([]);
+	let skuCategoryLabelsByCode = $derived.by(
+		() => new Map(skuCategories.map((category) => [category.code, category.label]))
+	);
+	let skuSubcategoryLabelsByCode = $derived.by(
+		() =>
+			new Map(
+				skuSubcategories.map((subcategory) => [
+					`${subcategory.category_code}:${subcategory.code}`,
+					subcategory.label
+				])
+			)
+	);
 
 	// Multi-select cart state
 	let itemQuantities = $state<Record<string, number>>({});
@@ -360,7 +380,7 @@
 				const hasCartItem = subItems.some((item) => (itemQuantities[item.id] ?? 0) > 0);
 				return {
 					prefix: subcategoryPrefix,
-					label: getSubcategoryLabel(subcategoryPrefix),
+					label: getSubcategoryLabel(prefix, subcategoryPrefix),
 					items: subItems,
 					totalAvailable: subItems.reduce(
 						(sum, item) => sum + (baselineAvailableByItemId.get(item.id) ?? 0),
@@ -477,7 +497,7 @@
 		catalogLoading = true;
 		catalogError = '';
 		try {
-			const [itemRes, pkgRes] = await Promise.all([
+			const [itemRes, pkgRes, categoriesRes, subcategoriesRes] = await Promise.all([
 				supabase
 					.from('inventory_items')
 					.select('id, sku, name, description, total_qty, unit_price, active, image_url, info_url')
@@ -489,14 +509,29 @@
 						'id, sku, name, description, fixed_price, discount_pct, active, image_url, info_url, package_items(inventory_item_id, qty, inventory_item:inventory_items(id, sku, name, unit_price, total_qty))'
 					)
 					.eq('active', true)
-					.order('name', { ascending: true })
+					.order('name', { ascending: true }),
+				supabase
+					.from('sku_categories')
+					.select('code, label, sort_order, created_at')
+					.order('sort_order')
+					.order('code'),
+				supabase
+					.from('sku_subcategories')
+					.select('category_code, code, label, sort_order, created_at')
+					.order('category_code')
+					.order('sort_order')
+					.order('code')
 			]);
 
 			if (itemRes.error) throw itemRes.error;
 			if (pkgRes.error) throw pkgRes.error;
+			if (categoriesRes.error) throw categoriesRes.error;
+			if (subcategoriesRes.error) throw subcategoriesRes.error;
 
 			items = (itemRes.data ?? []) as unknown as InventoryItem[];
 			packages = (pkgRes.data ?? []) as unknown as PackageRecord[];
+			skuCategories = (categoriesRes.data ?? []) as SkuCategory[];
+			skuSubcategories = (subcategoriesRes.data ?? []) as SkuSubcategory[];
 		} catch (err) {
 			catalogError = err instanceof Error ? err.message : 'Could not load catalog.';
 		} finally {
