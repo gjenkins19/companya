@@ -1147,6 +1147,7 @@
 											<section
 												class="card group-card subcategory-card"
 												class:has-cart={subcategory.hasCartItem}
+												class:expanded={subcategoryExpanded}
 											>
 												<button
 													type="button"
@@ -1449,10 +1450,23 @@
 		display: flex;
 		flex-direction: column;
 		gap: 0.75rem;
+		margin-left: 0.75rem;
 	}
 
-	.subcategory-toggle {
-		padding-left: 1rem;
+	.subcategory-card {
+		background: var(--surface-muted);
+		border-color: #cbd5e1;
+		border-left: 3px solid #cbd5e1;
+		box-shadow: none;
+	}
+
+	.subcategory-card.expanded {
+		border-left-color: var(--accent-orange);
+	}
+
+	.subcategory-card.has-cart {
+		border-color: #cbd5e1;
+		border-left-color: var(--primary);
 	}
 
 	.group-toggle {
@@ -1468,6 +1482,19 @@
 		cursor: pointer;
 		text-align: left;
 		transition: background 0.15s ease;
+	}
+
+	.group-toggle.subcategory-toggle {
+		padding: 0.7rem 1rem;
+		background: transparent;
+	}
+
+	.subcategory-toggle .group-name {
+		font-size: 0.93rem;
+	}
+
+	.subcategory-toggle .group-stats {
+		font-size: 0.74rem;
 	}
 
 	.group-toggle:hover {
@@ -1552,6 +1579,11 @@
 		border-top: 1px solid var(--border);
 		padding: 1rem;
 		background: var(--bg);
+	}
+
+	.subcategory-card .group-body {
+		border-top-color: #e2e8f0;
+		background: var(--surface);
 	}
 
 	.grid {
