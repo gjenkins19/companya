@@ -101,6 +101,13 @@
 	let itemSubcategories = $derived.by(() =>
 		skuSubcategories.filter((subcategory) => subcategory.category_code === itemSkuCategory)
 	);
+	let inventoryCategoryFilter = $state('');
+	let inventorySubcategoryFilter = $state('');
+	let inventoryFilterSubcategories = $derived.by(() =>
+		skuSubcategories.filter(
+			(subcategory) => subcategory.category_code === inventoryCategoryFilter
+		)
+	);
 
 	let isStaffOrAdmin = $derived.by(
 		() => profile?.role === 'admin' || profile?.role === 'staff'
@@ -122,6 +129,17 @@
 				skuA.slice(0, 3).localeCompare(skuB.slice(0, 3)) ||
 				skuA.slice(3, 6).localeCompare(skuB.slice(3, 6)) ||
 				a.sku.localeCompare(b.sku, undefined, { sensitivity: 'base' })
+			);
+		})
+	);
+
+	let filteredInventoryItems = $derived.by(() =>
+		sortedInventoryItems.filter((item) => {
+			const normalizedSku = item.sku.toUpperCase().replace(/[^A-Z0-9]/g, '');
+			return (
+				(!inventoryCategoryFilter || normalizedSku.slice(0, 3) === inventoryCategoryFilter) &&
+				(!inventorySubcategoryFilter ||
+					normalizedSku.slice(3, 6) === inventorySubcategoryFilter)
 			);
 		})
 	);
@@ -1329,6 +1347,48 @@
 
 				<section class="card table-card">
 					<h2>Inventory Items</h2>
+					<div class="inventory-filters">
+						<div class="field">
+							<label for="inventory-category-filter">Category</label>
+							<select
+								id="inventory-category-filter"
+								value={inventoryCategoryFilter}
+								onchange={(event) => {
+									inventoryCategoryFilter = event.currentTarget.value;
+									inventorySubcategoryFilter = '';
+								}}
+							>
+								<option value="">All Categories</option>
+								{#each skuCategories as category (category.code)}
+									<option value={category.code}>{category.code} — {category.label}</option>
+								{/each}
+							</select>
+						</div>
+						<div class="field">
+							<label for="inventory-subcategory-filter">Subcategory</label>
+							<select
+								id="inventory-subcategory-filter"
+								bind:value={inventorySubcategoryFilter}
+								disabled={!inventoryCategoryFilter || inventoryFilterSubcategories.length === 0}
+							>
+								<option value="">All Subcategories</option>
+								{#each inventoryFilterSubcategories as subcategory (subcategory.code)}
+									<option value={subcategory.code}>{subcategory.code} — {subcategory.label}</option>
+								{/each}
+							</select>
+						</div>
+						<button
+							class="btn btn-secondary"
+							type="button"
+							disabled={!inventoryCategoryFilter && !inventorySubcategoryFilter}
+							onclick={() => {
+								inventoryCategoryFilter = '';
+								inventorySubcategoryFilter = '';
+							}}
+						>
+							Clear Filters
+						</button>
+					</div>
 					<div class="table-wrap">
 						<table>
 							<thead>
@@ -1342,71 +1402,77 @@
 								</tr>
 							</thead>
 							<tbody>
-								{#each sortedInventoryItems as item (item.id)}
+								{#if filteredInventoryItems.length === 0}
 									<tr>
-										<td class="mono">{item.sku}</td>
-										<td>
-											<div class="name-with-thumb">
-												{#if sanitizeHttpUrl(item.image_url)}
-													<img class="admin-thumb" src={sanitizeHttpUrl(item.image_url)} alt={item.name} loading="lazy" />
-												{/if}
-												<div>
-													<strong>{item.name}</strong>
-													{#if item.description}
-														<small class="cell-sub">{item.description}</small>
+										<td colspan="6" class="muted">No inventory items match these filters.</td>
+									</tr>
+								{:else}
+									{#each filteredInventoryItems as item (item.id)}
+										<tr>
+											<td class="mono">{item.sku}</td>
+											<td>
+												<div class="name-with-thumb">
+													{#if sanitizeHttpUrl(item.image_url)}
+														<img class="admin-thumb" src={sanitizeHttpUrl(item.image_url)} alt={item.name} loading="lazy" />
 													{/if}
-													{#if sanitizeHttpUrl(item.info_url)}
-														<a class="spec-link" href={sanitizeHttpUrl(item.info_url)} target="_blank" rel="noopener noreferrer">Spec Sheet ↗</a>
+													<div>
+														<strong>{item.name}</strong>
+														{#if item.description}
+															<small class="cell-sub">{item.description}</small>
+														{/if}
+														{#if sanitizeHttpUrl(item.info_url)}
+															<a class="spec-link" href={sanitizeHttpUrl(item.info_url)} target="_blank" rel="noopener noreferrer">Spec Sheet ↗</a>
+														{/if}
+													</div>
+												</div>
+												{#if item.broken_qty > 0 || item.issue_description}
+													<small class="cell-issue">
+														<strong>Issue:</strong>
+														{item.issue_description ?? 'No problem description provided.'}
+													</small>
+												{/if}
+											</td>
+											<td class="num">
+												{formatCurrency(Number(item.unit_price))}
+												{#if item.retail_price !== null && item.retail_price !== undefined}
+													<small class="cell-sub">Retail: {formatCurrency(Number(item.retail_price))}</small>
+												{/if}
+											</td>
+											<td class="num">
+												{item.total_qty}
+												{#if item.broken_qty > 0}
+													<small class="cell-sub">{getRentableQty(item)} rentable</small>
+												{/if}
+											</td>
+											<td>
+												<div class="badge-stack">
+													<span class="pill" class:pill-active={item.active} class:pill-inactive={!item.active}>
+														{item.active ? 'Active' : 'Inactive'}
+													</span>
+													{#if item.broken_qty > 0 || item.issue_description}
+														<span class="pill" class:pill-broken={item.broken_qty > 0} class:pill-warning={item.broken_qty === 0}>
+															{#if item.broken_qty > 0}
+																Broken ({item.broken_qty})
+															{:else}
+																Issue Logged
+															{/if}
+														</span>
 													{/if}
 												</div>
-											</div>
-											{#if item.broken_qty > 0 || item.issue_description}
-												<small class="cell-issue">
-													<strong>Issue:</strong>
-													{item.issue_description ?? 'No problem description provided.'}
-												</small>
-											{/if}
-										</td>
-										<td class="num">
-											{formatCurrency(Number(item.unit_price))}
-											{#if item.retail_price !== null && item.retail_price !== undefined}
-												<small class="cell-sub">Retail: {formatCurrency(Number(item.retail_price))}</small>
-											{/if}
-										</td>
-										<td class="num">
-											{item.total_qty}
-											{#if item.broken_qty > 0}
-												<small class="cell-sub">{getRentableQty(item)} rentable</small>
-											{/if}
-										</td>
-										<td>
-											<div class="badge-stack">
-												<span class="pill" class:pill-active={item.active} class:pill-inactive={!item.active}>
-													{item.active ? 'Active' : 'Inactive'}
-												</span>
-												{#if item.broken_qty > 0 || item.issue_description}
-													<span class="pill" class:pill-broken={item.broken_qty > 0} class:pill-warning={item.broken_qty === 0}>
-														{#if item.broken_qty > 0}
-															Broken ({item.broken_qty})
-														{:else}
-															Issue Logged
-														{/if}
-													</span>
-												{/if}
-											</div>
-										</td>
-										<td class="actions-cell">
-											<a class="link-btn" href="/admin/units?item={item.id}">Units / QR</a>
-											<button class="link-btn" onclick={() => editItem(item)}>Edit</button>
-											<button class="link-btn" onclick={() => toggleItemActive(item)} disabled={busy}>
-												{item.active ? 'Disable' : 'Enable'}
-											</button>
-											<button class="link-btn danger" onclick={() => deleteItem(item)} disabled={busy}>
-												Delete
-											</button>
-										</td>
-									</tr>
-								{/each}
+											</td>
+											<td class="actions-cell">
+												<a class="link-btn" href="/admin/units?item={item.id}">Units / QR</a>
+												<button class="link-btn" onclick={() => editItem(item)}>Edit</button>
+												<button class="link-btn" onclick={() => toggleItemActive(item)} disabled={busy}>
+													{item.active ? 'Disable' : 'Enable'}
+												</button>
+												<button class="link-btn danger" onclick={() => deleteItem(item)} disabled={busy}>
+													Delete
+												</button>
+											</td>
+										</tr>
+									{/each}
+								{/if}
 							</tbody>
 						</table>
 					</div>
@@ -1957,6 +2023,12 @@
 		}
 	}
 
+	@media (max-width: 600px) {
+		.inventory-filters {
+			grid-template-columns: 1fr;
+		}
+	}
+
 	h2 {
 		margin: 0 0 0.85rem;
 		font-size: 1.05rem;
@@ -1977,6 +2049,14 @@
 		display: grid;
 		grid-template-columns: 1fr 1fr;
 		gap: 0.65rem;
+	}
+
+	.inventory-filters {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+		align-items: end;
+		gap: 0.65rem;
+		margin-bottom: 0.9rem;
 	}
 
 	.sku-preview {
