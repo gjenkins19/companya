@@ -137,8 +137,8 @@
 	let expandedCards = $state<Record<string, boolean>>({});
 	// Package, category, and subcategory groups start collapsed by default.
 	let expandedGroups = $state<Record<string, boolean>>({});
-	let expandedCategories = $state<Record<string, boolean>>({});
-	let expandedSubcategories = $state<Record<string, boolean>>({});
+	let expandedCategory = $state<string | null>(null);
+	let expandedSubcategory = $state<string | null>(null);
 
 	function isCardExpanded(key: string): boolean {
 		return Boolean(expandedCards[key]);
@@ -163,32 +163,40 @@
 	}
 
 	function isCategoryExpanded(prefix: string): boolean {
-		return Boolean(expandedCategories[prefix]);
+		return expandedCategory === prefix;
 	}
 
 	function toggleCategory(prefix: string) {
-		expandedCategories = { ...expandedCategories, [prefix]: !expandedCategories[prefix] };
+		if (expandedCategory === prefix) {
+			expandedCategory = null;
+			expandedSubcategory = null;
+		} else {
+			expandedCategory = prefix;
+			expandedSubcategory = null;
+		}
 	}
 
 	function isSubcategoryExpanded(categoryPrefix: string, subcategoryPrefix: string): boolean {
-		return Boolean(expandedSubcategories[`${categoryPrefix}:${subcategoryPrefix}`]);
+		return (
+			expandedCategory === categoryPrefix &&
+			expandedSubcategory === `${categoryPrefix}:${subcategoryPrefix}`
+		);
 	}
 
 	function toggleSubcategory(categoryPrefix: string, subcategoryPrefix: string) {
 		const key = `${categoryPrefix}:${subcategoryPrefix}`;
-		expandedSubcategories = { ...expandedSubcategories, [key]: !expandedSubcategories[key] };
+		if (expandedSubcategory === key && expandedCategory === categoryPrefix) {
+			expandedSubcategory = null;
+		} else {
+			expandedCategory = categoryPrefix;
+			expandedSubcategory = key;
+		}
 	}
 
 	function ensureItemGroupsExpanded(sku: string | null | undefined) {
 		const { categoryPrefix, subcategoryPrefix } = getSkuPrefixes(sku);
-		if (!expandedCategories[categoryPrefix]) {
-			expandedCategories = { ...expandedCategories, [categoryPrefix]: true };
-		}
-
-		const key = `${categoryPrefix}:${subcategoryPrefix}`;
-		if (!expandedSubcategories[key]) {
-			expandedSubcategories = { ...expandedSubcategories, [key]: true };
-		}
+		expandedCategory = categoryPrefix;
+		expandedSubcategory = `${categoryPrefix}:${subcategoryPrefix}`;
 	}
 
 	// Quote & submission state
