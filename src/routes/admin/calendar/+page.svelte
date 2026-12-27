@@ -589,7 +589,7 @@
 
 		<div class="actions">
 			<a class="btn btn-secondary btn-link" href="/admin">Admin Console</a>
-			<a class="btn btn-secondary btn-link" href="/">← Booking Page</a>
+			<a class="btn btn-secondary btn-link" href="/bookings">← Booking Page</a>
 			{#if sessionUser}
 				<span class="role-badge">{profile?.role ?? 'customer'}</span>
 				<span class="user-email">{sessionUser.email}</span>
@@ -635,7 +635,7 @@
 				Admin permissions are required to view all customer bookings.
 			</p>
 			<div class="row-gap">
-				<a class="btn btn-primary btn-link" href="/">Return to Booking Page</a>
+				<a class="btn btn-primary btn-link" href="/bookings">Return to Booking Page</a>
 				<a class="btn btn-secondary btn-link" href="/admin">Admin Console</a>
 				<button class="btn btn-secondary" onclick={handleSignOut}>Sign out</button>
 			</div>

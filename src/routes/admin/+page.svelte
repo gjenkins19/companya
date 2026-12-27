@@ -951,7 +951,7 @@
 		<div class="actions">
 			<a class="btn btn-secondary btn-link" href="/admin/units">Units / QR</a>
 			<a class="btn btn-secondary btn-link" href="/admin/calendar">Calendar</a>
-			<a class="btn btn-secondary btn-link" href="/">← Back to Booking</a>
+			<a class="btn btn-secondary btn-link" href="/bookings">← Back to Booking</a>
 			{#if sessionUser}
 				<span class="role-badge">{profile?.role ?? 'customer'}</span>
 				<span class="user-email">{sessionUser.email}</span>
@@ -995,7 +995,7 @@
 				Admin or staff permissions are required to view and edit catalog or booking records.
 			</p>
 			<div class="row-gap">
-				<a class="btn btn-primary btn-link" href="/">Return to Booking Page</a>
+				<a class="btn btn-primary btn-link" href="/bookings">Return to Booking Page</a>
 				<button class="btn btn-secondary" onclick={handleSignOut}>Sign out</button>
 			</div>
 		</div>

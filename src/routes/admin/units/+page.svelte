@@ -385,7 +385,7 @@
 		<div class="actions">
 			<a class="btn btn-secondary btn-link" href="/admin">Admin Console</a>
 			<a class="btn btn-secondary btn-link" href="/admin/calendar">Calendar</a>
-			<a class="btn btn-secondary btn-link" href="/">← Booking Page</a>
+			<a class="btn btn-secondary btn-link" href="/bookings">← Booking Page</a>
 			{#if sessionUser}
 				<span class="role-badge">{profile?.role ?? 'customer'}</span>
 				<button class="btn btn-secondary" onclick={handleSignOut}>Sign out</button>
@@ -428,7 +428,7 @@
 				Admin or staff permissions are required to view unit asset tags and QR codes.
 			</p>
 			<div class="row-gap">
-				<a class="btn btn-primary btn-link" href="/">Return to Booking Page</a>
+				<a class="btn btn-primary btn-link" href="/bookings">Return to Booking Page</a>
 				<button class="btn btn-secondary" onclick={handleSignOut}>Sign out</button>
 			</div>
 		</div>

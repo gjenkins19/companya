@@ -269,7 +269,7 @@
 				Signed in as <strong>{sessionUser.email}</strong> (role: <code>{profile?.role ?? 'customer'}</code>).
 				Admin or staff access is required for asset management.
 			</p>
-			<a class="btn btn-primary btn-link" href="/">Return to Booking Page</a>
+			<a class="btn btn-primary btn-link" href="/bookings">Return to Booking Page</a>
 		</div>
 	{:else if loadingUnit}
 		<div class="card empty-state no-print">Loading unit…</div>
