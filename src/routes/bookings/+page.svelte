@@ -23,10 +23,19 @@
 	import QuoteSummary from '$lib/components/booking/QuoteSummary.svelte';
 	import RecentBookings from '$lib/components/booking/RecentBookings.svelte';
 
-	interface ItemGroup {
+	interface ItemSubcategory {
 		prefix: string;
 		label: string;
 		items: InventoryItem[];
+		totalAvailable: number;
+		hasCartItem: boolean;
+	}
+
+	interface ItemGroup {
+		prefix: string;
+		label: string;
+		subcategories: ItemSubcategory[];
+		itemCount: number;
 		totalAvailable: number;
 		hasCartItem: boolean;
 	}
@@ -42,17 +51,46 @@
 		GEN: 'General'
 	};
 
+	const SUB_PREFIX_LABELS: Record<string, string> = {
+		SPK: 'Speakers',
+		MIX: 'Mixers',
+		STN: 'Stands',
+		MIC: 'Microphones',
+		CAB: 'Cables',
+		SUB: 'Subwoofers',
+		MON: 'Monitors',
+		LGT: 'Lighting',
+		PWR: 'Power',
+		AMP: 'Amplifiers',
+		ACC: 'Accessories',
+		CON: 'Consoles',
+		DIA: 'Direct Boxes',
+		DSP: 'Processors',
+		MNT: 'Mounts',
+		RCK: 'Racks',
+		VID: 'Video',
+		STG: 'Staging'
+	};
+
 	const SKU_GROUP_ORDER = ['AUD', 'MIC', 'LGT', 'VID', 'PWR', 'STG', 'CAB', 'GEN'];
 
-	function getSkuPrefix(sku: string | null | undefined): string {
+	function getSkuPrefixes(sku: string | null | undefined): {
+		categoryPrefix: string;
+		subcategoryPrefix: string;
+	} {
 		const cleaned = (sku ?? '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
-		if (cleaned.length >= 3) return cleaned.slice(0, 3);
-		if (cleaned.length > 0) return cleaned;
-		return 'GEN';
+		return {
+			categoryPrefix: cleaned.slice(0, 3) || 'GEN',
+			subcategoryPrefix: cleaned.slice(3, 6) || 'GEN'
+		};
 	}
 
 	function getSkuGroupLabel(prefix: string): string {
 		return SKU_GROUP_LABELS[prefix] ?? prefix;
+	}
+
+	function getSubcategoryLabel(prefix: string): string {
+		return SUB_PREFIX_LABELS[prefix] ?? (prefix === 'GEN' ? 'General' : prefix);
 	}
 
 	function toLocalDateTimeInput(iso: string): string {
@@ -97,8 +135,10 @@
 
 	// Card expansion state (2-line redux collapsed by default)
 	let expandedCards = $state<Record<string, boolean>>({});
-	// Group expansion state (all groups start collapsed by default)
+	// Package, category, and subcategory groups start collapsed by default.
 	let expandedGroups = $state<Record<string, boolean>>({});
+	let expandedCategories = $state<Record<string, boolean>>({});
+	let expandedSubcategories = $state<Record<string, boolean>>({});
 
 	function isCardExpanded(key: string): boolean {
 		return Boolean(expandedCards[key]);
@@ -119,6 +159,35 @@
 	function ensureGroupExpanded(key: string) {
 		if (!expandedGroups[key]) {
 			expandedGroups = { ...expandedGroups, [key]: true };
+		}
+	}
+
+	function isCategoryExpanded(prefix: string): boolean {
+		return Boolean(expandedCategories[prefix]);
+	}
+
+	function toggleCategory(prefix: string) {
+		expandedCategories = { ...expandedCategories, [prefix]: !expandedCategories[prefix] };
+	}
+
+	function isSubcategoryExpanded(categoryPrefix: string, subcategoryPrefix: string): boolean {
+		return Boolean(expandedSubcategories[`${categoryPrefix}:${subcategoryPrefix}`]);
+	}
+
+	function toggleSubcategory(categoryPrefix: string, subcategoryPrefix: string) {
+		const key = `${categoryPrefix}:${subcategoryPrefix}`;
+		expandedSubcategories = { ...expandedSubcategories, [key]: !expandedSubcategories[key] };
+	}
+
+	function ensureItemGroupsExpanded(sku: string | null | undefined) {
+		const { categoryPrefix, subcategoryPrefix } = getSkuPrefixes(sku);
+		if (!expandedCategories[categoryPrefix]) {
+			expandedCategories = { ...expandedCategories, [categoryPrefix]: true };
+		}
+
+		const key = `${categoryPrefix}:${subcategoryPrefix}`;
+		if (!expandedSubcategories[key]) {
+			expandedSubcategories = { ...expandedSubcategories, [key]: true };
 		}
 	}
 
@@ -243,35 +312,50 @@
 	);
 
 	let itemGroups = $derived.by<ItemGroup[]>(() => {
-		const map = new Map<string, InventoryItem[]>();
+		const map = new Map<string, Map<string, InventoryItem[]>>();
 		for (const item of visibleItems) {
-			const prefix = getSkuPrefix(item.sku);
-			const list = map.get(prefix);
+			const { categoryPrefix, subcategoryPrefix } = getSkuPrefixes(item.sku);
+			let subcategoryMap = map.get(categoryPrefix);
+			if (!subcategoryMap) {
+				subcategoryMap = new Map<string, InventoryItem[]>();
+				map.set(categoryPrefix, subcategoryMap);
+			}
+
+			const list = subcategoryMap.get(subcategoryPrefix);
 			if (list) {
 				list.push(item);
 			} else {
-				map.set(prefix, [item]);
+				subcategoryMap.set(subcategoryPrefix, [item]);
 			}
 		}
 
-		const groups: ItemGroup[] = [];
-		for (const [prefix, groupItems] of map.entries()) {
-			const hasCartItem = groupItems.some((item) => (itemQuantities[item.id] ?? 0) > 0);
-			if (hasDateRange && groupItems.length === 0 && !hasCartItem) {
-				continue;
-			}
-			const totalAvailable = groupItems.reduce(
-				(sum, item) => sum + (baselineAvailableByItemId.get(item.id) ?? 0),
-				0
-			);
-			groups.push({
+		const groups = Array.from(map, ([prefix, subcategoryMap]) => {
+			const subcategories = Array.from(subcategoryMap, ([subcategoryPrefix, subItems]) => {
+				const hasCartItem = subItems.some((item) => (itemQuantities[item.id] ?? 0) > 0);
+				return {
+					prefix: subcategoryPrefix,
+					label: getSubcategoryLabel(subcategoryPrefix),
+					items: subItems,
+					totalAvailable: subItems.reduce(
+						(sum, item) => sum + (baselineAvailableByItemId.get(item.id) ?? 0),
+						0
+					),
+					hasCartItem
+				};
+			}).sort((a, b) => a.prefix.localeCompare(b.prefix));
+
+			return {
 				prefix,
 				label: getSkuGroupLabel(prefix),
-				items: groupItems,
-				totalAvailable,
-				hasCartItem
-			});
-		}
+				subcategories,
+				itemCount: subcategories.reduce((sum, subcategory) => sum + subcategory.items.length, 0),
+				totalAvailable: subcategories.reduce(
+					(sum, subcategory) => sum + subcategory.totalAvailable,
+					0
+				),
+				hasCartItem: subcategories.some((subcategory) => subcategory.hasCartItem)
+			};
+		});
 
 		groups.sort((a, b) => {
 			const idxA = SKU_GROUP_ORDER.indexOf(a.prefix);
@@ -533,7 +617,7 @@
 			itemQuantities = { ...itemQuantities, [itemId]: next };
 			const item = itemsById.get(itemId);
 			if (item) {
-				ensureGroupExpanded(getSkuPrefix(item.sku));
+				ensureItemGroupsExpanded(item.sku);
 			}
 		}
 		scheduleQuoteRefresh();
@@ -613,7 +697,7 @@
 				if (matchedItem) {
 					nextItemQty[line.inventory_item_id] =
 						(nextItemQty[line.inventory_item_id] ?? 0) + Number(line.qty);
-					ensureGroupExpanded(getSkuPrefix(matchedItem.sku));
+					ensureItemGroupsExpanded(matchedItem.sku);
 				} else {
 					missingCount += 1;
 				}
@@ -1024,22 +1108,24 @@
 					{/if}
 
 					{#each itemGroups as group (group.prefix)}
-						{@const groupExpanded = isGroupExpanded(group.prefix)}
+						{@const categoryExpanded = isCategoryExpanded(group.prefix)}
 						<section class="card group-card" class:has-cart={group.hasCartItem}>
 							<button
 								type="button"
 								class="group-toggle"
-								aria-expanded={groupExpanded}
-								onclick={() => toggleGroup(group.prefix)}
+								aria-expanded={categoryExpanded}
+								onclick={() => toggleCategory(group.prefix)}
 							>
 								<span class="group-title-wrap">
-									<span class="group-chevron" aria-hidden="true">{groupExpanded ? '▾' : '▸'}</span>
+									<span class="group-chevron" aria-hidden="true">
+										{categoryExpanded ? '▾' : '▸'}
+									</span>
 									<span class="group-prefix">{group.prefix}</span>
 									<span class="group-name">{group.label}</span>
 								</span>
 								<span class="group-stats">
 									<span class="group-stat">
-										{group.items.length} item{group.items.length === 1 ? '' : 's'}
+										{group.itemCount} item{group.itemCount === 1 ? '' : 's'}
 									</span>
 									<span class="group-stat avail-stat">
 										{group.totalAvailable} available
@@ -1050,31 +1136,85 @@
 								</span>
 							</button>
 
-							{#if groupExpanded}
+							{#if categoryExpanded}
 								<div class="group-body">
-									<div class="grid">
-										{#each group.items as item (item.id)}
-											{@const baselineAvail = baselineAvailableByItemId.get(item.id) ?? 0}
-											{@const fromPkgs = packageDemandByItemId.get(item.id) ?? 0}
-											{@const remaining = remainingByItemId.get(item.id) ?? baselineAvail}
-											{@const qty = itemQuantities[item.id] ?? 0}
-											{@const cardKey = `item:${item.id}`}
-											<CatalogCard
-												name={item.name}
-												sku={item.sku}
-												description={item.description}
-												imageUrl={item.image_url}
-												infoUrl={item.info_url}
-												unitPrice={Number(item.unit_price)}
-												{qty}
-												expanded={isCardExpanded(cardKey)}
-												availabilityLabel={getItemAvailabilityLabel(baselineAvail, remaining)}
-												availabilityOk={remaining > 0 || qty > 0}
-												allocationNote={fromPkgs > 0 ? `${fromPkgs} in packages` : null}
-												canIncrement={remaining > 0}
-												onToggle={() => toggleCard(cardKey)}
-												onAdjust={(delta) => adjustItemQty(item.id, delta)}
-											/>
+									<div class="subcategory-stack">
+										{#each group.subcategories as subcategory (`${group.prefix}:${subcategory.prefix}`)}
+											{@const subcategoryExpanded = isSubcategoryExpanded(
+												group.prefix,
+												subcategory.prefix
+											)}
+											<section
+												class="card group-card subcategory-card"
+												class:has-cart={subcategory.hasCartItem}
+											>
+												<button
+													type="button"
+													class="group-toggle subcategory-toggle"
+													aria-expanded={subcategoryExpanded}
+													onclick={() =>
+														toggleSubcategory(group.prefix, subcategory.prefix)}
+												>
+													<span class="group-title-wrap">
+														<span class="group-chevron" aria-hidden="true">
+															{subcategoryExpanded ? '▾' : '▸'}
+														</span>
+														<span class="group-prefix">{subcategory.prefix}</span>
+														<span class="group-name">{subcategory.label}</span>
+													</span>
+													<span class="group-stats">
+														<span class="group-stat">
+															{subcategory.items.length} item{subcategory.items.length === 1
+																? ''
+																: 's'}
+														</span>
+														<span class="group-stat avail-stat">
+															{subcategory.totalAvailable} available
+														</span>
+														{#if subcategory.hasCartItem}
+															<span class="group-cart-dot" aria-label="Contains selected items">
+																In cart
+															</span>
+														{/if}
+													</span>
+												</button>
+
+												{#if subcategoryExpanded}
+													<div class="group-body">
+														<div class="grid">
+															{#each subcategory.items as item (item.id)}
+																{@const baselineAvail =
+																	baselineAvailableByItemId.get(item.id) ?? 0}
+																{@const fromPkgs =
+																	packageDemandByItemId.get(item.id) ?? 0}
+																{@const remaining =
+																	remainingByItemId.get(item.id) ?? baselineAvail}
+																{@const qty = itemQuantities[item.id] ?? 0}
+																{@const cardKey = `item:${item.id}`}
+																<CatalogCard
+																	name={item.name}
+																	sku={item.sku}
+																	description={item.description}
+																	imageUrl={item.image_url}
+																	infoUrl={item.info_url}
+																	unitPrice={Number(item.unit_price)}
+																	{qty}
+																	expanded={isCardExpanded(cardKey)}
+																	availabilityLabel={getItemAvailabilityLabel(
+																		baselineAvail,
+																		remaining
+																	)}
+																	availabilityOk={remaining > 0 || qty > 0}
+																	allocationNote={fromPkgs > 0 ? `${fromPkgs} in packages` : null}
+																	canIncrement={remaining > 0}
+																	onToggle={() => toggleCard(cardKey)}
+																	onAdjust={(delta) => adjustItemQty(item.id, delta)}
+																/>
+															{/each}
+														</div>
+													</div>
+												{/if}
+											</section>
 										{/each}
 									</div>
 								</div>
@@ -1303,6 +1443,16 @@
 
 	.group-card.has-cart {
 		border-color: var(--primary);
+	}
+
+	.subcategory-stack {
+		display: flex;
+		flex-direction: column;
+		gap: 0.75rem;
+	}
+
+	.subcategory-toggle {
+		padding-left: 1rem;
 	}
 
 	.group-toggle {
