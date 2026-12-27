@@ -153,12 +153,27 @@
 	}
 
 	function toggleGroup(key: string) {
-		expandedGroups = { ...expandedGroups, [key]: !expandedGroups[key] };
+		const shouldExpand = !expandedGroups[key];
+		expandedGroups = { ...expandedGroups, [key]: shouldExpand };
+		if (key === 'PKG' && shouldExpand) {
+			expandedCategory = null;
+			expandedSubcategory = null;
+		}
 	}
 
 	function ensureGroupExpanded(key: string) {
+		if (key === 'PKG') {
+			expandedCategory = null;
+			expandedSubcategory = null;
+		}
 		if (!expandedGroups[key]) {
 			expandedGroups = { ...expandedGroups, [key]: true };
+		}
+	}
+
+	function closePackageGroup() {
+		if (expandedGroups.PKG) {
+			expandedGroups = { ...expandedGroups, PKG: false };
 		}
 	}
 
@@ -173,6 +188,7 @@
 		} else {
 			expandedCategory = prefix;
 			expandedSubcategory = null;
+			closePackageGroup();
 		}
 	}
 
@@ -190,6 +206,7 @@
 		} else {
 			expandedCategory = categoryPrefix;
 			expandedSubcategory = key;
+			closePackageGroup();
 		}
 	}
 
@@ -197,6 +214,7 @@
 		const { categoryPrefix, subcategoryPrefix } = getSkuPrefixes(sku);
 		expandedCategory = categoryPrefix;
 		expandedSubcategory = `${categoryPrefix}:${subcategoryPrefix}`;
+		closePackageGroup();
 	}
 
 	// Quote & submission state
