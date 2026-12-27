@@ -6,6 +6,7 @@
 		calculatePackageAvailability,
 		computeCartAllocation,
 		computePackageUnitPrice,
+		computeRemainingByItemId,
 		formatCurrency
 	} from '$lib/pricing';
 	import type {
@@ -156,18 +157,6 @@
 		return map;
 	});
 
-	let allocation = $derived.by(() =>
-		computeCartAllocation({
-			packages,
-			packageQuantities,
-			itemQuantities,
-			baselineAvailableByItemId
-		})
-	);
-
-	let remainingByItemId = $derived.by(() => allocation.remainingByItemId);
-	let packageDemandByItemId = $derived.by(() => allocation.packageDemandByItemId);
-
 	let requestedLineItems = $derived.by<RequestedLineItem[]>(() => {
 		const list: RequestedLineItem[] = [];
 		for (const [id, qty] of Object.entries(packageQuantities)) {
@@ -178,6 +167,13 @@
 		}
 		return list;
 	});
+
+	let allocation = $derived.by(() => computeCartAllocation(requestedLineItems, packages));
+
+	let remainingByItemId = $derived.by(() =>
+		computeRemainingByItemId(baselineAvailableByItemId, allocation.total)
+	);
+	let packageDemandByItemId = $derived.by(() => allocation.fromPackages);
 
 	let selectedPackageCount = $derived.by(() =>
 		Object.values(packageQuantities).reduce((sum, q) => sum + (q > 0 ? q : 0), 0)
